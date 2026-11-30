@@ -656,7 +656,7 @@ public partial class MainWindow : Window
     {
         InvalidateActiveSession();
 
-        StartupCheckBox.IsChecked = StartupService.IsEnabled();
+        RefreshStartupStatusUi();
         TrayCheckBox.IsChecked = _settings.MinimizeToTrayOnClose;
         ScreenCaptureCheckBox.IsChecked = _settings.PreventScreenCapture;
         VaultPathText.Text = $"当前加密库路径：{_settings.VaultFilePath}";
@@ -666,6 +666,26 @@ public partial class MainWindow : Window
         ConfirmNewPassBox.Clear();
 
         SwitchPage(SettingsPage);
+    }
+
+    private void RefreshStartupStatusUi()
+    {
+        bool enabledHere = StartupService.IsEnabledForCurrentExe();
+        string? registeredPath = StartupService.GetRegisteredExecutablePath();
+
+        StartupCheckBox.IsChecked = enabledHere;
+        if (enabledHere)
+        {
+            StartupStatusText.Text = $"已绑定当前程序：{registeredPath}";
+        }
+        else if (!string.IsNullOrWhiteSpace(registeredPath))
+        {
+            StartupStatusText.Text = $"当前自启指向另一路径（勾选可切换为当前程序）：{registeredPath}";
+        }
+        else
+        {
+            StartupStatusText.Text = "当前未启用开机自启。";
+        }
     }
 
     private void SettingsBack_Click(object sender, RoutedEventArgs e) => ShowHomePage();
@@ -678,11 +698,12 @@ public partial class MainWindow : Window
             StartupService.SetEnabled(enable);
             _settings.LaunchOnStartup = enable;
             _settings.Save();
-            ShowToast(enable ? "已开启开机自启" : "已关闭开机自启");
+            RefreshStartupStatusUi();
+            ShowToast(enable ? "已将开机自启绑定到当前程序" : "已关闭当前程序的开机自启");
         }
         catch (Exception ex)
         {
-            StartupCheckBox.IsChecked = !enable;
+            RefreshStartupStatusUi();
             WpfMessageBox.Show(this, $"设置开机自启失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }

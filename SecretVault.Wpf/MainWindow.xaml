@@ -294,8 +294,10 @@
                         <StackPanel>
                             <TextBlock Text="系统与托盘" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,12"/>
                             <CheckBox x:Name="StartupCheckBox" Content="开机自动启动（开启托盘驻留时静默启动至托盘）"
-                                      Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,10"
+                                      Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,4"
                                       Click="StartupCheckBox_Click"/>
+                            <TextBlock x:Name="StartupStatusText" Foreground="{StaticResource TextSecondaryBrush}"
+                                       FontSize="11" TextWrapping="Wrap" Margin="22,0,0,10"/>
                             <CheckBox x:Name="TrayCheckBox" Content="关闭窗口时驻留系统托盘（隐藏前自动锁定并清空会话）"
                                       Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,10"
                                       Click="TrayCheckBox_Click"/>

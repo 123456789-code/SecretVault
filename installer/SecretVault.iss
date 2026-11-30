@@ -52,6 +52,21 @@ Name: "{app}\data"; Permissions: users-modify
 ; 升级覆盖安装时严格排除 data\*，绝不覆盖用户已有的加密库与配置
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+; 覆盖升级时顺带清理 v1.0.0 遗留的多余外语卫星目录
+Type: filesandordirs; Name: "{app}\cs"
+Type: filesandordirs; Name: "{app}\de"
+Type: filesandordirs; Name: "{app}\es"
+Type: filesandordirs; Name: "{app}\fr"
+Type: filesandordirs; Name: "{app}\it"
+Type: filesandordirs; Name: "{app}\ja"
+Type: filesandordirs; Name: "{app}\ko"
+Type: filesandordirs; Name: "{app}\pl"
+Type: filesandordirs; Name: "{app}\pt-BR"
+Type: filesandordirs; Name: "{app}\ru"
+Type: filesandordirs; Name: "{app}\tr"
+Type: filesandordirs; Name: "{app}\zh-Hant"
+
 [Icons]
 Name: "{commonprograms}\SecretVault"; Filename: "{app}\SecretVault.exe"
 Name: "{commondesktop}\SecretVault"; Filename: "{app}\SecretVault.exe"; Tasks: desktopicon
