@@ -12,7 +12,7 @@
 AppId={{8E6B3D1A-4C95-4F2B-9A71-2E5C7D814F60}
 AppName=SecretVault
 AppVersion={#AppVersion}
-AppPublisher=SecretVault
+AppPublisher=123456789-code
 
 DefaultDirName={autopf}\SecretVault
 DefaultGroupName=SecretVault
@@ -28,6 +28,7 @@ DisableWelcomePage=no
 WizardStyle=modern
 
 UninstallDisplayIcon={app}\SecretVault.exe
+LicenseFile=..\LICENSE.txt
 OutputDir={#ReleaseDir}
 OutputBaseFilename=SecretVault-{#AppVersion}-Setup-x64
 Compression=lzma2
