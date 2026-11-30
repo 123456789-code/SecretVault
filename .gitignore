@@ -1,0 +1,24 @@
+# 构建与 IDE 缓存
+bin/
+obj/
+.vs/
+.idea/
+.local/
+artifacts/
+*.user
+*.suo
+
+# 敏感数据与本地运行配置（严禁提交至仓库）
+data/
+**/data/
+vault.json
+*vault*.json
+settings.json
+*.bak
+*.tmp
+*.pem
+*.key
+*.p12
+*.pfx
+latest.log
+信息备份*.json
