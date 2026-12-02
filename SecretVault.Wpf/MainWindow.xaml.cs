@@ -12,6 +12,7 @@ using Microsoft.Win32;
 using SecretVault.Core.Crypto;
 using SecretVault.Core.Models;
 using SecretVault.Core.Services;
+using SecretVault.Core.Storage;
 using SecretVault.Wpf.Dialogs;
 using SecretVault.Wpf.Services;
 using SecretVault.Wpf.ViewModels;
@@ -36,9 +37,16 @@ public partial class MainWindow : Window
 
     private string? _pendingAuthGroupId;
     private string? _activeGroupId;
+    private bool _isReadOnlyRecovery;
     private DateTimeOffset _sessionExpiresAtUtc;
     private int _consecutiveAuthFailures;
     private DateTimeOffset _authCooldownUntilUtc;
+
+    // 统一请求与会话版本号，杜绝过期后台解锁与跨超时弹窗写入
+    private long _authRequestSeq;
+    private bool _isAuthInFlight;
+    private long _detailSessionSeq;
+    private Window? _activeSensitiveDialog;
 
     public MainWindow(AppSettings settings, bool startHiddenInTray)
     {
@@ -85,12 +93,33 @@ public partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                WpfMessageBox.Show(this, $"无法加载加密库文件：{ex.Message}", "加载失败", MessageBoxButton.OK, MessageBoxImage.Error);
+                ShowSetupLoadError(ex.Message);
+                return;
             }
         }
 
+        ShowSetupCreateMode();
+    }
+
+    private void ShowSetupCreateMode()
+    {
+        SetupCreatePanel.Visibility = Visibility.Visible;
+        SetupLoadErrorPanel.Visibility = Visibility.Collapsed;
+        SetupTargetPathText.Text = $"将创建至：{_settings.VaultFilePath}";
         SwitchPage(SetupPage);
         SetupPasswordBox.Focus();
+    }
+
+    private void ShowSetupLoadError(string errorMessage)
+    {
+        SetupCreatePanel.Visibility = Visibility.Collapsed;
+        SetupLoadErrorPanel.Visibility = Visibility.Visible;
+        SetupLoadErrorDetail.Text = $"文件路径：{_settings.VaultFilePath}\n原因：{errorMessage}";
+
+        string bakPath = $"{_settings.VaultFilePath}.bak";
+        SetupLoadBackupButton.Visibility = File.Exists(bakPath) ? Visibility.Visible : Visibility.Collapsed;
+
+        SwitchPage(SetupPage);
     }
 
     private void SwitchPage(UIElement target)
@@ -105,10 +134,16 @@ public partial class MainWindow : Window
         WindowSecurityService.SetScreenCaptureProtection(this, protectCapture);
     }
 
-    // ==================== 首次初始化 ====================
+    // ==================== 首次初始化与加载失败保护 ====================
 
     private async void SetupCreate_Click(object sender, RoutedEventArgs e)
     {
+        if (File.Exists(_settings.VaultFilePath))
+        {
+            ShowSetupLoadError("目标路径已存在文件，已阻止覆盖新建以保护原数据与备份。");
+            return;
+        }
+
         string pass = SetupPasswordBox.Password;
         string confirm = SetupConfirmBox.Password;
 
@@ -129,7 +164,8 @@ public partial class MainWindow : Window
 
         try
         {
-            await Task.Run(() => _vaultService.InitializeNewVault(_settings.VaultFilePath, pass));
+            string targetPath = _settings.VaultFilePath;
+            await Task.Run(() => _vaultService.InitializeNewVault(targetPath, pass));
             SetupPasswordBox.Clear();
             SetupConfirmBox.Clear();
             _settings.Save();
@@ -139,6 +175,10 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             WpfMessageBox.Show(this, $"初始化失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            if (File.Exists(_settings.VaultFilePath))
+            {
+                ShowSetupLoadError(ex.Message);
+            }
         }
         finally
         {
@@ -152,24 +192,75 @@ public partial class MainWindow : Window
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
             Title = "选择已有的 SecretVault 加密库文件",
-            Filter = "JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*"
+            Filter = "JSON 文件 (*.json)|*.json|备份文件 (*.bak)|*.bak|所有文件 (*.*)|*.*"
         };
 
-        if (dialog.ShowDialog(this) == true)
+        if (dialog.ShowDialog(this) != true) return;
+
+        try
         {
-            try
-            {
-                _vaultService.LoadVault(dialog.FileName);
-                _settings.VaultFilePath = dialog.FileName;
-                _settings.Save();
-                ShowHomePage();
-                ShowToast("已加载本地加密库");
-            }
-            catch (Exception ex)
-            {
-                WpfMessageBox.Show(this, $"无法读取该文件：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
-            }
+            // 先完整加载与严格校验，通过后才保存新路径
+            _vaultService.LoadVault(dialog.FileName);
+            _settings.VaultFilePath = dialog.FileName;
+            _settings.Save();
+            ShowHomePage();
+            ShowToast("已加载本地加密库");
         }
+        catch (InvalidVaultFormatException ex)
+        {
+            WpfMessageBox.Show(this, ex.Message, "格式不匹配", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception ex)
+        {
+            WpfMessageBox.Show(this, $"无法读取该文件：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void SetupLoadBackup_Click(object sender, RoutedEventArgs e)
+    {
+        string bakPath = $"{_settings.VaultFilePath}.bak";
+        if (!File.Exists(bakPath))
+        {
+            WpfMessageBox.Show(this, "未找到对应的 .bak 备份文件。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            // 只切换加载 .bak 文件本身，不自动覆写损坏的原文件，保留现场供用户核对
+            _vaultService.LoadVault(bakPath);
+            _settings.VaultFilePath = bakPath;
+            _settings.Save();
+            ShowHomePage();
+            ShowToast("已加载 .bak 备份文件（原损坏文件已原样保留）");
+        }
+        catch (Exception ex)
+        {
+            WpfMessageBox.Show(this, $"备份文件同样无法加载：{ex.Message}", "加载失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void SetupCreateAtNewPath_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "选择新位置创建空白加密库",
+            InitialDirectory = Directory.Exists(AppSettings.AppDataFolder) ? AppSettings.AppDataFolder : AppContext.BaseDirectory,
+            FileName = $"vault_{DateTime.Now:yyyyMMdd_HHmm}.json",
+            Filter = "JSON 文件 (*.json)|*.json",
+            OverwritePrompt = false
+        };
+
+        if (dialog.ShowDialog(this) != true) return;
+
+        if (File.Exists(dialog.FileName))
+        {
+            WpfMessageBox.Show(this, "所选路径已存在文件，请指定一个全新的文件名。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        _settings.VaultFilePath = dialog.FileName;
+        ShowSetupCreateMode();
     }
 
     // ==================== 主页面 (一级词条) ====================
@@ -211,9 +302,16 @@ public partial class MainWindow : Window
 
         if (dialog.ShowDialog() == true)
         {
-            _vaultService.AddGroup(dialog.ResultText);
-            RefreshGroupList();
-            ShowToast($"已新建词条「{dialog.ResultText}」");
+            try
+            {
+                _vaultService.AddGroup(dialog.ResultText);
+                RefreshGroupList();
+                ShowToast($"已新建词条「{dialog.ResultText}」");
+            }
+            catch (Exception ex)
+            {
+                WpfMessageBox.Show(this, $"保存失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
     }
 
@@ -231,9 +329,16 @@ public partial class MainWindow : Window
 
         if (dialog.ShowDialog() == true)
         {
-            _vaultService.RenameGroup(groupId, dialog.ResultText);
-            RefreshGroupList();
-            ShowToast("已重命名");
+            try
+            {
+                _vaultService.RenameGroup(groupId, dialog.ResultText);
+                RefreshGroupList();
+                ShowToast("已重命名");
+            }
+            catch (Exception ex)
+            {
+                WpfMessageBox.Show(this, $"重命名失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
     }
 
@@ -253,9 +358,16 @@ public partial class MainWindow : Window
 
         if (confirm == MessageBoxResult.Yes)
         {
-            _vaultService.DeleteGroup(groupId);
-            RefreshGroupList();
-            ShowToast($"已删除「{group.Title}」");
+            try
+            {
+                _vaultService.DeleteGroup(groupId);
+                RefreshGroupList();
+                ShowToast($"已删除「{group.Title}」");
+            }
+            catch (Exception ex)
+            {
+                WpfMessageBox.Show(this, $"删除失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
     }
 
@@ -271,6 +383,8 @@ public partial class MainWindow : Window
 
     private void OpenAuthPage(string groupId, bool expiredNotice)
     {
+        InvalidateActiveSession();
+
         var group = _vaultService.Groups.FirstOrDefault(g => g.Id == groupId);
         if (group is null)
         {
@@ -286,6 +400,16 @@ public partial class MainWindow : Window
         AuthErrorText.Visibility = Visibility.Collapsed;
         AuthPasswordBox.Clear();
 
+        if (IsInAuthCooldown())
+        {
+            UpdateCooldownUi();
+        }
+        else
+        {
+            AuthUnlockButton.IsEnabled = true;
+            AuthUnlockButton.Content = "验证并解锁";
+        }
+
         SwitchPage(AuthPage);
         AuthPasswordBox.Focus();
     }
@@ -294,24 +418,30 @@ public partial class MainWindow : Window
     {
         if (e.Key == Key.Enter)
         {
-            AuthUnlock_Click(sender, e);
+            e.Handled = true;
+            _ = TryStartAuthUnlockAsync();
         }
         else if (e.Key == Key.Escape)
         {
+            e.Handled = true;
             AuthCancel_Click(sender, e);
         }
     }
 
     private void AuthCancel_Click(object sender, RoutedEventArgs e)
     {
-        _pendingAuthGroupId = null;
-        AuthPasswordBox.Clear();
         ShowHomePage();
     }
 
     private async void AuthUnlock_Click(object sender, RoutedEventArgs e)
     {
-        if (_pendingAuthGroupId is null) return;
+        await TryStartAuthUnlockAsync();
+    }
+
+    private async Task TryStartAuthUnlockAsync()
+    {
+        if (AuthPage.Visibility != Visibility.Visible || _pendingAuthGroupId is null) return;
+        if (_isAuthInFlight) return;
         if (IsInAuthCooldown())
         {
             UpdateCooldownUi();
@@ -326,21 +456,38 @@ public partial class MainWindow : Window
         }
 
         string targetGroupId = _pendingAuthGroupId;
+        long requestId = ++_authRequestSeq;
+        _isAuthInFlight = true;
+
         AuthUnlockButton.IsEnabled = false;
         AuthUnlockButton.Content = "验证中...";
         AuthErrorText.Visibility = Visibility.Collapsed;
 
         try
         {
-            var decryptedItems = await Task.Run(() => _vaultService.UnlockGroup(targetGroupId, pass));
+            var unlockResult = await Task.Run(() => _vaultService.UnlockGroupWithRecovery(targetGroupId, pass));
+
+            // 核对请求是否已被取消、切页、切组、退入托盘或锁屏作废
+            if (requestId != _authRequestSeq ||
+                AuthPage.Visibility != Visibility.Visible ||
+                !string.Equals(_pendingAuthGroupId, targetGroupId, StringComparison.Ordinal))
+            {
+                return;
+            }
+
             _consecutiveAuthFailures = 0;
             _authCooldownUntilUtc = DateTimeOffset.MinValue;
             _cooldownTimer.Stop();
             AuthPasswordBox.Clear();
-            EnterDetailPage(targetGroupId, decryptedItems);
+            EnterDetailPage(targetGroupId, unlockResult);
         }
         catch (InvalidMasterPasswordException)
         {
+            if (requestId != _authRequestSeq || AuthPage.Visibility != Visibility.Visible)
+            {
+                return;
+            }
+
             _consecutiveAuthFailures++;
             int cooldownSeconds = _consecutiveAuthFailures switch
             {
@@ -367,18 +514,30 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (requestId != _authRequestSeq || AuthPage.Visibility != Visibility.Visible)
+            {
+                return;
+            }
+
             ShowAuthError($"解密失败：{ex.Message}");
         }
         finally
         {
-            if (IsInAuthCooldown())
+            if (requestId == _authRequestSeq)
             {
-                UpdateCooldownUi();
-            }
-            else
-            {
-                AuthUnlockButton.IsEnabled = true;
-                AuthUnlockButton.Content = "验证并解锁";
+                _isAuthInFlight = false;
+                if (AuthPage.Visibility == Visibility.Visible)
+                {
+                    if (IsInAuthCooldown())
+                    {
+                        UpdateCooldownUi();
+                    }
+                    else
+                    {
+                        AuthUnlockButton.IsEnabled = true;
+                        AuthUnlockButton.Content = "验证并解锁";
+                    }
+                }
             }
         }
     }
@@ -389,6 +548,8 @@ public partial class MainWindow : Window
 
     private void UpdateCooldownUi()
     {
+        if (_isAuthInFlight) return;
+
         TimeSpan left = _authCooldownUntilUtc - DateTimeOffset.UtcNow;
         if (left <= TimeSpan.Zero)
         {
@@ -409,9 +570,9 @@ public partial class MainWindow : Window
         AuthErrorText.Visibility = Visibility.Visible;
     }
 
-    // ==================== 详情页 (绝对 5 分钟倒计时 + 按住查看) ====================
+    // ==================== 详情页 (绝对 5 分钟倒计时 + 按住查看 + 只读恢复) ====================
 
-    private void EnterDetailPage(string groupId, List<DecryptedSecretItem> items)
+    private void EnterDetailPage(string groupId, GroupUnlockResult unlockResult)
     {
         var group = _vaultService.Groups.FirstOrDefault(g => g.Id == groupId);
         if (group is null)
@@ -420,13 +581,34 @@ public partial class MainWindow : Window
             return;
         }
 
+        _detailSessionSeq++;
         _activeGroupId = groupId;
-        DetailGroupTitleText.Text = group.Title;
+        _pendingAuthGroupId = null;
+        _isReadOnlyRecovery = unlockResult.HasCorruptedItems;
+
+        DetailGroupTitleText.Text = _isReadOnlyRecovery
+            ? $"{group.Title}（只读恢复模式）"
+            : group.Title;
+
+        AddSecretItemButton.IsEnabled = !_isReadOnlyRecovery;
+
+        if (_isReadOnlyRecovery)
+        {
+            string brokenIds = string.Join("、", unlockResult.CorruptedItems.Select(c => c.ItemId[..Math.Min(8, c.ItemId.Length)]));
+            RecoveryBannerText.Text =
+                $"检测到 {unlockResult.CorruptedItems.Count} 条记录校验失败或已损坏（ID 前缀：{brokenIds}）。当前以只读恢复模式展示其余 {unlockResult.Items.Count} 条完好记录，原库文件保持完整未作任何修改。";
+            RecoveryBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            RecoveryBanner.Visibility = Visibility.Collapsed;
+        }
 
         _detailRows.Clear();
-        foreach (var item in items)
+        bool canEdit = !_isReadOnlyRecovery;
+        foreach (var item in unlockResult.Items)
         {
-            _detailRows.Add(new SecretItemRowViewModel(item));
+            _detailRows.Add(new SecretItemRowViewModel(item, canEdit));
         }
 
         EmptyDetailHint.Visibility = _detailRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -482,17 +664,63 @@ public partial class MainWindow : Window
 
     private void DetailBack_Click(object sender, RoutedEventArgs e)
     {
-        // 主动退回主界面立刻导致当前鉴权失效
         ShowHomePage();
     }
 
     private void InvalidateActiveSession()
     {
+        // 作废所有正在进行的异步解锁请求和详情会话
+        _authRequestSeq++;
+        _isAuthInFlight = false;
+        _detailSessionSeq++;
+
         _sessionTimer.Stop();
+        CloseActiveSensitiveDialog();
         HideAllRevealedSecrets();
+
         _detailRows.Clear();
         _activeGroupId = null;
         _pendingAuthGroupId = null;
+        _isReadOnlyRecovery = false;
+
+        AuthPasswordBox.Clear();
+        RecoveryBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void CloseActiveSensitiveDialog()
+    {
+        var dialog = _activeSensitiveDialog;
+        if (dialog is null) return;
+
+        _activeSensitiveDialog = null;
+        try
+        {
+            if (dialog is ItemEditorDialog editor)
+            {
+                editor.ForceSecureClose();
+            }
+            else if (dialog is ConfirmDialog confirm)
+            {
+                confirm.ForceClose();
+            }
+            else
+            {
+                dialog.Close();
+            }
+        }
+        catch
+        {
+            // Ignore if already closed.
+        }
+    }
+
+    private bool IsDetailSessionValid(string expectedGroupId, long expectedSessionSeq)
+    {
+        return DetailPage.Visibility == Visibility.Visible
+               && !_isReadOnlyRecovery
+               && _detailSessionSeq == expectedSessionSeq
+               && string.Equals(_activeGroupId, expectedGroupId, StringComparison.Ordinal)
+               && DateTimeOffset.UtcNow < _sessionExpiresAtUtc;
     }
 
     private void HideAllRevealedSecrets()
@@ -535,15 +763,38 @@ public partial class MainWindow : Window
         }
     }
 
-    // 二级词条 CRUD（使用公钥加密写入，无需私钥）
+    // 二级词条 CRUD（弹窗受会话保护，提交前严格二次校验会话）
     private void AddSecretItem_Click(object sender, RoutedEventArgs e)
     {
-        if (_activeGroupId is null) return;
+        if (_activeGroupId is null || _isReadOnlyRecovery) return;
+        string groupId = _activeGroupId;
+        long sessionSeq = _detailSessionSeq;
 
         var dialog = new ItemEditorDialog { Owner = this };
-        if (dialog.ShowDialog() == true && dialog.ResultPayload is not null)
+        _activeSensitiveDialog = dialog;
+        bool? result;
+        try
         {
-            var encrypted = _vaultService.AddItem(_activeGroupId, dialog.ResultPayload);
+            result = dialog.ShowDialog();
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeSensitiveDialog, dialog))
+            {
+                _activeSensitiveDialog = null;
+            }
+        }
+
+        if (result != true || dialog.ResultPayload is null) return;
+        if (!IsDetailSessionValid(groupId, sessionSeq))
+        {
+            ShowToast("会话已过期或已锁定，本次新增未写入，请重新验证。");
+            return;
+        }
+
+        try
+        {
+            var encrypted = _vaultService.AddItem(groupId, dialog.ResultPayload);
             _detailRows.Add(new SecretItemRowViewModel(new DecryptedSecretItem
             {
                 Id = encrypted.Id,
@@ -553,49 +804,108 @@ public partial class MainWindow : Window
             EmptyDetailHint.Visibility = Visibility.Collapsed;
             ShowToast("已使用公钥加密保存新词条");
         }
+        catch (Exception ex)
+        {
+            WpfMessageBox.Show(this, $"保存失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private void EditSecretItem_Click(object sender, RoutedEventArgs e)
     {
-        if (_activeGroupId is null) return;
+        if (_activeGroupId is null || _isReadOnlyRecovery) return;
         if (sender is not System.Windows.Controls.Button { Tag: SecretItemRowViewModel row }) return;
 
+        string groupId = _activeGroupId;
+        long sessionSeq = _detailSessionSeq;
+        string itemId = row.Id;
+
         var dialog = new ItemEditorDialog(row.Item.Payload) { Owner = this };
-        if (dialog.ShowDialog() == true && dialog.ResultPayload is not null)
+        _activeSensitiveDialog = dialog;
+        bool? result;
+        try
         {
-            _vaultService.UpdateItem(_activeGroupId, row.Id, dialog.ResultPayload);
+            result = dialog.ShowDialog();
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeSensitiveDialog, dialog))
+            {
+                _activeSensitiveDialog = null;
+            }
+        }
+
+        if (result != true || dialog.ResultPayload is null) return;
+        if (!IsDetailSessionValid(groupId, sessionSeq))
+        {
+            ShowToast("会话已过期或已锁定，本次修改未写入，请重新验证。");
+            return;
+        }
+
+        try
+        {
+            _vaultService.UpdateItem(groupId, itemId, dialog.ResultPayload);
             int idx = _detailRows.IndexOf(row);
             if (idx >= 0)
             {
                 _detailRows[idx] = new SecretItemRowViewModel(new DecryptedSecretItem
                 {
-                    Id = row.Id,
+                    Id = itemId,
                     UpdatedAt = DateTimeOffset.UtcNow,
                     Payload = dialog.ResultPayload
                 });
             }
             ShowToast("已重新生成临时密钥并加密更新");
         }
+        catch (Exception ex)
+        {
+            WpfMessageBox.Show(this, $"更新失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private void DeleteSecretItem_Click(object sender, RoutedEventArgs e)
     {
-        if (_activeGroupId is null) return;
+        if (_activeGroupId is null || _isReadOnlyRecovery) return;
         if (sender is not System.Windows.Controls.Button { Tag: SecretItemRowViewModel row }) return;
 
-        var confirm = WpfMessageBox.Show(
-            this,
-            $"确定删除二级词条「{row.Label}」吗？",
-            "确认删除",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning);
+        string groupId = _activeGroupId;
+        long sessionSeq = _detailSessionSeq;
+        string itemId = row.Id;
 
-        if (confirm == MessageBoxResult.Yes)
+        var dialog = new ConfirmDialog("确认删除", $"确定删除二级词条「{row.Label}」吗？此操作不可撤销。")
         {
-            _vaultService.DeleteItem(_activeGroupId, row.Id);
+            Owner = this
+        };
+        _activeSensitiveDialog = dialog;
+        bool? confirmed;
+        try
+        {
+            confirmed = dialog.ShowDialog();
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeSensitiveDialog, dialog))
+            {
+                _activeSensitiveDialog = null;
+            }
+        }
+
+        if (confirmed != true) return;
+        if (!IsDetailSessionValid(groupId, sessionSeq))
+        {
+            ShowToast("会话已过期或已锁定，本次删除已中止，请重新验证。");
+            return;
+        }
+
+        try
+        {
+            _vaultService.DeleteItem(groupId, itemId);
             _detailRows.Remove(row);
             EmptyDetailHint.Visibility = _detailRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             ShowToast("已删除二级词条");
+        }
+        catch (Exception ex)
+        {
+            WpfMessageBox.Show(this, $"删除失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -610,7 +920,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        // 多码列表或键值对：提供快捷菜单，既可复制全部也可防窥复制单项
         var menu = new System.Windows.Controls.ContextMenu();
 
         var copyAll = new System.Windows.Controls.MenuItem { Header = "复制全部内容" };
@@ -759,18 +1068,27 @@ public partial class MainWindow : Window
 
         if (dialog.ShowDialog(this) == true)
         {
-            _vaultService.ExportVaultCopy(dialog.FileName);
-            ShowToast("已导出加密库备份");
+            try
+            {
+                _vaultService.ExportVaultCopy(dialog.FileName);
+                ShowToast("已导出加密库备份");
+            }
+            catch (Exception ex)
+            {
+                WpfMessageBox.Show(this, $"导出失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
     }
 
     private void OpenVaultFolder_Click(object sender, RoutedEventArgs e)
     {
         string? dir = Path.GetDirectoryName(_settings.VaultFilePath);
-        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
         {
-            Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+            dir = AppSettings.AppDataFolder;
+            Directory.CreateDirectory(dir);
         }
+        Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
     }
 
     private void CopyPublicKey_Click(object sender, RoutedEventArgs e)
@@ -861,12 +1179,29 @@ public partial class MainWindow : Window
         WpfApp.Current.Shutdown();
     }
 
+    private bool NeedsLockOnHideOrSystemEvent()
+    {
+        return _activeGroupId is not null
+               || _pendingAuthGroupId is not null
+               || _isAuthInFlight
+               || _activeSensitiveDialog is not null
+               || DetailPage.Visibility == Visibility.Visible
+               || AuthPage.Visibility == Visibility.Visible;
+    }
+
     protected override void OnClosing(CancelEventArgs e)
     {
-        // 无论是否驻留托盘，关闭窗口一律立刻清空任何已解锁的详情页会话
-        if (_activeGroupId is not null || DetailPage.Visibility == Visibility.Visible)
+        // 无论是否驻留托盘，关闭窗口一律立刻清空任何已解锁会话并作废正在进行的后台解锁
+        if (NeedsLockOnHideOrSystemEvent())
         {
-            ShowHomePage();
+            if (_vaultService.IsLoaded)
+            {
+                ShowHomePage();
+            }
+            else
+            {
+                InvalidateActiveSession();
+            }
         }
 
         if (!_isExplicitExit && _settings.MinimizeToTrayOnClose)
@@ -877,7 +1212,10 @@ public partial class MainWindow : Window
         }
 
         SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch;
+
+        // 彻底退出前立刻检查并清除本程序复制的剪贴板敏感明文
         _clipboard.Dispose();
+
         if (_trayIcon is not null)
         {
             _trayIcon.Visible = false;
@@ -897,9 +1235,16 @@ public partial class MainWindow : Window
         {
             Dispatcher.Invoke(() =>
             {
-                if (_activeGroupId is not null || DetailPage.Visibility == Visibility.Visible)
+                if (NeedsLockOnHideOrSystemEvent())
                 {
-                    ShowHomePage();
+                    if (_vaultService.IsLoaded)
+                    {
+                        ShowHomePage();
+                    }
+                    else
+                    {
+                        InvalidateActiveSession();
+                    }
                 }
             });
         }

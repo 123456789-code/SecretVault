@@ -6,8 +6,11 @@ public sealed class VaultDocument
 {
     public const int CurrentVersion = 1;
 
+    /// <summary>
+    /// 默认值为 0（而非 CurrentVersion），防止缺失 version 字段的普通 JSON 被误识别为合法空库。
+    /// </summary>
     [JsonPropertyName("version")]
-    public int Version { get; set; } = CurrentVersion;
+    public int Version { get; set; }
 
     [JsonPropertyName("kdf")]
     public KdfParameters Kdf { get; set; } = new();
@@ -25,19 +28,19 @@ public sealed class VaultDocument
 public sealed class KdfParameters
 {
     [JsonPropertyName("algorithm")]
-    public string Algorithm { get; set; } = "Argon2id";
+    public string Algorithm { get; set; } = string.Empty;
 
     [JsonPropertyName("salt")]
     public string Salt { get; set; } = string.Empty;
 
     [JsonPropertyName("memoryKb")]
-    public int MemoryKb { get; set; } = 65536;
+    public int MemoryKb { get; set; }
 
     [JsonPropertyName("iterations")]
-    public int Iterations { get; set; } = 3;
+    public int Iterations { get; set; }
 
     [JsonPropertyName("parallelism")]
-    public int Parallelism { get; set; } = 1;
+    public int Parallelism { get; set; }
 }
 
 public sealed class EncryptedBlob
@@ -55,7 +58,7 @@ public sealed class EncryptedBlob
 public sealed class VaultGroup
 {
     [JsonPropertyName("id")]
-    public string Id { get; set; } = Guid.NewGuid().ToString("D");
+    public string Id { get; set; } = string.Empty;
 
     [JsonPropertyName("title")]
     public string Title { get; set; } = string.Empty;
@@ -70,7 +73,7 @@ public sealed class VaultGroup
 public sealed class EncryptedSecretItem
 {
     [JsonPropertyName("id")]
-    public string Id { get; set; } = Guid.NewGuid().ToString("D");
+    public string Id { get; set; } = string.Empty;
 
     [JsonPropertyName("updatedAt")]
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;

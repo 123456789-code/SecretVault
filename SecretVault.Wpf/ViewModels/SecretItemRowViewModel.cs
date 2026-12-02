@@ -19,6 +19,7 @@ public sealed class SecretItemRowViewModel : INotifyPropertyChanged
 
     public string Id => Item.Id;
     public DecryptedSecretItem Item { get; }
+    public bool CanEdit { get; }
     public string Label => Item.Payload.Label;
     public string KindBadge => Item.Payload.GetSummaryBadge();
     public string? Note => Item.Payload.Note;
@@ -45,9 +46,10 @@ public sealed class SecretItemRowViewModel : INotifyPropertyChanged
         ? "松开鼠标立即隐藏"
         : "按住此区域查看明文";
 
-    public SecretItemRowViewModel(DecryptedSecretItem item)
+    public SecretItemRowViewModel(DecryptedSecretItem item, bool canEdit = true)
     {
         Item = item;
+        CanEdit = canEdit;
     }
 
     private string FormatRevealedContent()

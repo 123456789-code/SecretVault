@@ -9,27 +9,54 @@
         Background="{StaticResource BgPrimaryBrush}"
         Foreground="{StaticResource TextPrimaryBrush}">
     <Grid>
-        <!-- ==================== 1. 首次初始化页面 (SetupPage) ==================== -->
+        <!-- ==================== 1. 首次初始化 / 加载失败恢复页面 (SetupPage) ==================== -->
         <Grid x:Name="SetupPage" Visibility="Collapsed">
-            <Border MaxWidth="460" VerticalAlignment="Center" HorizontalAlignment="Center"
+            <Border MaxWidth="500" VerticalAlignment="Center" HorizontalAlignment="Center"
                     Background="{StaticResource BgSurfaceBrush}"
                     BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1"
                     CornerRadius="14" Padding="28">
                 <StackPanel>
-                    <TextBlock Text="初始化本地非对称密码库" FontSize="20" FontWeight="Bold" Margin="0,0,0,8"/>
-                    <TextBlock Text="请设置一个仅记录在您大脑中的主口令。系统将生成真随机 ECDH P-256 密钥对，并用 Argon2id + AES-256-GCM 封装保护私钥。"
-                               TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" FontSize="13" Margin="0,0,0,20"/>
+                    <!-- 正常首次新建表单 -->
+                    <StackPanel x:Name="SetupCreatePanel">
+                        <TextBlock Text="初始化本地非对称密码库" FontSize="20" FontWeight="Bold" Margin="0,0,0,8"/>
+                        <TextBlock Text="请设置一个仅记录在您大脑中的主口令。系统将生成真随机 ECDH P-256 密钥对，并用 Argon2id + AES-256-GCM 封装保护私钥。"
+                                   TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" FontSize="13" Margin="0,0,0,8"/>
+                        <TextBlock x:Name="SetupTargetPathText" Foreground="{StaticResource TextSecondaryBrush}"
+                                   FontSize="11" TextWrapping="Wrap" Margin="0,0,0,16"/>
 
-                    <TextBlock Text="主口令" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,6"/>
-                    <PasswordBox x:Name="SetupPasswordBox" Style="{StaticResource ModernPasswordBox}" Margin="0,0,0,12"/>
+                        <TextBlock Text="主口令" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,6"/>
+                        <PasswordBox x:Name="SetupPasswordBox" Style="{StaticResource ModernPasswordBox}" Margin="0,0,0,12"/>
 
-                    <TextBlock Text="再次确认主口令" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,6"/>
-                    <PasswordBox x:Name="SetupConfirmBox" Style="{StaticResource ModernPasswordBox}" Margin="0,0,0,18"/>
+                        <TextBlock Text="再次确认主口令" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,6"/>
+                        <PasswordBox x:Name="SetupConfirmBox" Style="{StaticResource ModernPasswordBox}" Margin="0,0,0,18"/>
 
-                    <Button x:Name="SetupCreateButton" Content="创建加密库并进入" Style="{StaticResource PrimaryButton}"
-                            Height="40" Click="SetupCreate_Click"/>
-                    <Button Content="已有加密库？选择本地 vault.json 打开" Style="{StaticResource SecondaryButton}"
-                            Margin="0,10,0,0" Click="SetupOpenExisting_Click"/>
+                        <Button x:Name="SetupCreateButton" Content="创建加密库并进入" Style="{StaticResource PrimaryButton}"
+                                Height="40" Click="SetupCreate_Click"/>
+                        <Button Content="已有加密库？选择本地 vault.json 打开" Style="{StaticResource SecondaryButton}"
+                                Margin="0,10,0,0" Click="SetupOpenExisting_Click"/>
+                    </StackPanel>
+
+                    <!-- 已有原文件但加载失败时的安全保护面板（禁止原路径覆写） -->
+                    <StackPanel x:Name="SetupLoadErrorPanel" Visibility="Collapsed">
+                        <TextBlock Text="加密库加载失败（已保护原文件）" FontSize="19" FontWeight="Bold"
+                                   Foreground="#FCA5A5" Margin="0,0,0,8"/>
+                        <TextBlock x:Name="SetupLoadErrorDetail" TextWrapping="Wrap"
+                                   Foreground="{StaticResource TextSecondaryBrush}" FontSize="13" Margin="0,0,0,14"/>
+                        <Border Background="#450A0A" BorderBrush="#991B1B" BorderThickness="1"
+                                CornerRadius="8" Padding="12" Margin="0,0,0,16">
+                            <TextBlock Text="为防止覆盖原有加密库或唯一可用的 .bak 备份，系统已禁止在原路径直接新建库。请先检查备份文件或选择其他路径。"
+                                       TextWrapping="Wrap" Foreground="#FECACA" FontSize="12"/>
+                        </Border>
+                        <Button x:Name="SetupLoadBackupButton" Content="尝试加载同目录 .bak 备份文件"
+                                Style="{StaticResource PrimaryButton}" Height="38" Margin="0,0,0,10"
+                                Click="SetupLoadBackup_Click"/>
+                        <Button Content="打开其他已有加密库文件" Style="{StaticResource SecondaryButton}"
+                                Height="36" Margin="0,0,0,8" Click="SetupOpenExisting_Click"/>
+                        <Button Content="另选新路径创建空白加密库" Style="{StaticResource SecondaryButton}"
+                                Height="36" Margin="0,0,0,8" Click="SetupCreateAtNewPath_Click"/>
+                        <Button Content="打开数据目录检查文件" Style="{StaticResource SecondaryButton}"
+                                Height="36" Click="OpenVaultFolder_Click"/>
+                    </StackPanel>
                 </StackPanel>
             </Border>
         </Grid>
@@ -144,11 +171,12 @@
         <Grid x:Name="DetailPage" Visibility="Collapsed" Margin="24">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
             <!-- 顶栏 -->
-            <Grid Grid.Row="0" Margin="0,0,0,18">
+            <Grid Grid.Row="0" Margin="0,0,0,14">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
@@ -173,12 +201,19 @@
                                FontWeight="SemiBold" Foreground="#A7F3D0"/>
                 </Border>
 
-                <Button Grid.Column="3" Content="+ 新增二级词条" Style="{StaticResource PrimaryButton}"
+                <Button x:Name="AddSecretItemButton" Grid.Column="3" Content="+ 新增二级词条" Style="{StaticResource PrimaryButton}"
                         VerticalAlignment="Center" Click="AddSecretItem_Click"/>
             </Grid>
 
+            <!-- 只读恢复警告条（仅在同组存在损坏记录时显示） -->
+            <Border x:Name="RecoveryBanner" Grid.Row="1" Visibility="Collapsed"
+                    Background="#451A03" BorderBrush="{StaticResource WarningBrush}" BorderThickness="1"
+                    CornerRadius="10" Padding="14,10" Margin="0,0,0,14">
+                <TextBlock x:Name="RecoveryBannerText" Foreground="#FDE68A" FontSize="12" TextWrapping="Wrap"/>
+            </Border>
+
             <!-- 二级词条列表 -->
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                     <ItemsControl x:Name="DetailItemsControl">
                         <ItemsControl.ItemTemplate>
@@ -207,9 +242,11 @@
                                                         Click="CopySecretItem_Click" Tag="{Binding}"/>
                                                 <Button Content="编辑" Style="{StaticResource SecondaryButton}"
                                                         Padding="10,4" FontSize="12" Margin="0,0,6,0"
+                                                        IsEnabled="{Binding CanEdit}"
                                                         Click="EditSecretItem_Click" Tag="{Binding}"/>
                                                 <Button Content="删除" Style="{StaticResource DangerButton}"
                                                         Padding="10,4" FontSize="12"
+                                                        IsEnabled="{Binding CanEdit}"
                                                         Click="DeleteSecretItem_Click" Tag="{Binding}"/>
                                             </StackPanel>
                                         </Grid>
