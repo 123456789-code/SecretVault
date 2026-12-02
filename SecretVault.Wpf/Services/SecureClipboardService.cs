@@ -1,172 +1,142 @@
-using System.IO;
+﻿using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading;
+using System.Windows.Threading;
 using WpfApp = System.Windows.Application;
 using WpfClipboard = System.Windows.Clipboard;
 using WpfDataObject = System.Windows.DataObject;
 
 namespace SecretVault.Wpf.Services;
 
-public sealed class SecureClipboardService : IDisposable
-{
-    private CancellationTokenSource? _clearCts;
-    private byte[]? _lastCopiedHash;
+public sealed class SecureClipboardService : IDisposable {
+	private CancellationTokenSource? ClearCts;
+	private byte[]? LastCopiedHash;
 
-    public void CopySensitiveText(string text, int autoClearSeconds)
-    {
-        if (string.IsNullOrEmpty(text)) return;
+	public void CopySensitiveText(string text, int auto_clear_seconds) {
+		if (string.IsNullOrEmpty(text)) return;
 
-        var dataObject = new WpfDataObject();
-        dataObject.SetText(text);
+		var data_object = new WpfDataObject();
+		data_object.SetText(text);
 
-        // 禁止进入 Windows 剪贴板历史 (Win+V) 与云剪贴板同步
-        dataObject.SetData("CanIncludeInClipboardHistory", CreateDwordZeroStream());
-        dataObject.SetData("CanUploadToCloudClipboard", CreateDwordZeroStream());
-        dataObject.SetData("ExcludeClipboardContentFromMonitorProcessing", CreateDwordZeroStream());
+		data_object.SetData("CanIncludeInClipboardHistory", CreateDwordZeroStream());
+		data_object.SetData("CanUploadToCloudClipboard", CreateDwordZeroStream());
+		data_object.SetData("ExcludeClipboardContentFromMonitorProcessing", CreateDwordZeroStream());
 
-        WpfClipboard.SetDataObject(dataObject, copy: true);
+		WpfClipboard.SetDataObject(data_object, copy: true);
 
-        byte[] copiedHash = ComputeSha256(text);
-        _lastCopiedHash = copiedHash;
+		byte[] copied_hash = ComputeSha256(text);
+		LastCopiedHash = copied_hash;
 
-        _clearCts?.Cancel();
-        _clearCts?.Dispose();
-        _clearCts = new CancellationTokenSource();
-        var token = _clearCts.Token;
+		ClearCts?.Cancel();
+		ClearCts?.Dispose();
+		ClearCts = new CancellationTokenSource();
+		CancellationToken token = ClearCts.Token;
 
-        if (autoClearSeconds > 0)
-        {
-            _ = ClearLaterAsync(autoClearSeconds, copiedHash, token);
-        }
-    }
+		if (auto_clear_seconds > 0) {
+			_ = ClearLaterAsync(auto_clear_seconds, copied_hash, token);
+		}
+	}
 
-    /// <summary>
-    /// 退出程序前立即检查剪贴板是否仍为本程序复制的敏感内容，若是则立即清空（遇到短暂占用时有限重试）。
-    /// </summary>
-    public void ClearNowIfOwned(int maxRetries = 6, int retryDelayMs = 40)
-    {
-        _clearCts?.Cancel();
-        _clearCts?.Dispose();
-        _clearCts = null;
+	/// <summary>
+	/// 退出程序前立即检查剪贴板是否仍为本程序复制的敏感内容，若是则立即清空（遇到短暂占用时有限重试）。
+	/// </summary>
+	public void ClearNowIfOwned(int max_retries = 6, int retry_delay_ms = 40) {
+		ClearCts?.Cancel();
+		ClearCts?.Dispose();
+		ClearCts = null;
 
-        byte[]? expectedHash = _lastCopiedHash;
-        if (expectedHash is null) return;
+		byte[]? expected_hash = LastCopiedHash;
+		if (expected_hash is null) return;
 
-        var dispatcher = WpfApp.Current?.Dispatcher;
-        if (dispatcher is not null && !dispatcher.HasShutdownStarted)
-        {
-            if (dispatcher.CheckAccess())
-            {
-                TryClearIfOwnedOnUiThread(expectedHash, maxRetries, retryDelayMs);
-            }
-            else
-            {
-                try
-                {
-                    dispatcher.Invoke(() => TryClearIfOwnedOnUiThread(expectedHash, maxRetries, retryDelayMs));
-                }
-                catch
-                {
-                    // Dispatcher shutting down.
-                }
-            }
-        }
-    }
+		Dispatcher? dispatcher = WpfApp.Current?.Dispatcher;
+		if ((dispatcher is not null) && !dispatcher.HasShutdownStarted) {
+			if (dispatcher.CheckAccess()) {
+				TryClearIfOwnedOnUiThread(expected_hash, max_retries, retry_delay_ms);
+			}
+			else {
+				try {
+					dispatcher.Invoke(() => TryClearIfOwnedOnUiThread(expected_hash, max_retries, retry_delay_ms));
+				}
+				catch {
+				}
+			}
+		}
+	}
 
-    private async Task ClearLaterAsync(int seconds, byte[] expectedHash, CancellationToken token)
-    {
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(seconds), token);
+	private async Task ClearLaterAsync(int seconds, byte[] expected_hash, CancellationToken token) {
+		try {
+			await Task.Delay(TimeSpan.FromSeconds(seconds), token);
 
-            for (int attempt = 0; attempt < 6 && !token.IsCancellationRequested; attempt++)
-            {
-                bool done = false;
-                var dispatcher = WpfApp.Current?.Dispatcher;
-                if (dispatcher is null || dispatcher.HasShutdownStarted) return;
+			for (int attempt = 0; (attempt < 6) && !token.IsCancellationRequested; attempt++) {
+				bool done = false;
+				Dispatcher? dispatcher = WpfApp.Current?.Dispatcher;
+				if ((dispatcher is null) || dispatcher.HasShutdownStarted) return;
 
-                dispatcher.Invoke(() =>
-                {
-                    done = TryClearOnceOnUiThread(expectedHash);
-                });
+				dispatcher.Invoke(() => {
+					done = TryClearOnceOnUiThread(expected_hash);
+				});
 
-                if (done) return;
-                await Task.Delay(120, token);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Replaced by a newer copy or cleared on exit.
-        }
-    }
+				if (done) return;
+				await Task.Delay(120, token);
+			}
+		}
+		catch (OperationCanceledException) {
+		}
+	}
 
-    private void TryClearIfOwnedOnUiThread(byte[] expectedHash, int maxRetries, int retryDelayMs)
-    {
-        for (int attempt = 0; attempt < maxRetries; attempt++)
-        {
-            if (TryClearOnceOnUiThread(expectedHash))
-            {
-                return;
-            }
+	private void TryClearIfOwnedOnUiThread(byte[] expected_hash, int max_retries, int retry_delay_ms) {
+		for (int attempt = 0; attempt < max_retries; attempt++) {
+			if (TryClearOnceOnUiThread(expected_hash)) {
+				return;
+			}
 
-            if (attempt < maxRetries - 1)
-            {
-                Thread.Sleep(retryDelayMs);
-            }
-        }
-    }
+			if (attempt < (max_retries - 1)) {
+				Thread.Sleep(retry_delay_ms);
+			}
+		}
+	}
 
-    /// <summary>
-    /// 返回 true 表示已完成判定（已清空，或剪贴板已被用户覆盖无需再清）；返回 false 表示遇到剪贴板短暂占用需重试。
-    /// </summary>
-    private bool TryClearOnceOnUiThread(byte[] expectedHash)
-    {
-        try
-        {
-            if (!WpfClipboard.ContainsText())
-            {
-                ClearTrackedHashIfMatch(expectedHash);
-                return true;
-            }
+	private bool TryClearOnceOnUiThread(byte[] expected_hash) {
+		try {
+			if (!WpfClipboard.ContainsText()) {
+				ClearTrackedHashIfMatch(expected_hash);
+				return true;
+			}
 
-            string current = WpfClipboard.GetText();
-            byte[] currentHash = ComputeSha256(current);
-            if (CryptographicOperations.FixedTimeEquals(currentHash, expectedHash))
-            {
-                WpfClipboard.Clear();
-            }
+			string current = WpfClipboard.GetText();
+			byte[] current_hash = ComputeSha256(current);
+			if (CryptographicOperations.FixedTimeEquals(current_hash, expected_hash)) {
+				WpfClipboard.Clear();
+			}
 
-            ClearTrackedHashIfMatch(expectedHash);
-            return true;
-        }
-        catch (COMException)
-        {
-            return false;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+			ClearTrackedHashIfMatch(expected_hash);
+			return true;
+		}
+		catch (COMException) {
+			return false;
+		}
+		catch {
+			return false;
+		}
+	}
 
-    private void ClearTrackedHashIfMatch(byte[] expectedHash)
-    {
-        if (_lastCopiedHash is not null && ReferenceEquals(_lastCopiedHash, expectedHash))
-        {
-            CryptographicOperations.ZeroMemory(_lastCopiedHash);
-            _lastCopiedHash = null;
-        }
-    }
+	private void ClearTrackedHashIfMatch(byte[] expected_hash) {
+		if ((LastCopiedHash is not null) && ReferenceEquals(LastCopiedHash, expected_hash)) {
+			CryptographicOperations.ZeroMemory(LastCopiedHash);
+			LastCopiedHash = null;
+		}
+	}
 
-    private static MemoryStream CreateDwordZeroStream() => new(BitConverter.GetBytes(0));
+	private static MemoryStream CreateDwordZeroStream() {
+		return new MemoryStream(BitConverter.GetBytes(0));
+	}
 
-    private static byte[] ComputeSha256(string text)
-        => SHA256.HashData(Encoding.UTF8.GetBytes(text));
+	private static byte[] ComputeSha256(string text) {
+		return SHA256.HashData(Encoding.UTF8.GetBytes(text));
+	}
 
-    public void Dispose()
-    {
-        ClearNowIfOwned();
-    }
+	public void Dispose() {
+		ClearNowIfOwned();
+	}
 }

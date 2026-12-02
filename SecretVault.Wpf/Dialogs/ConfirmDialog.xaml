@@ -1,4 +1,4 @@
-<Window x:Class="SecretVault.Wpf.Dialogs.ConfirmDialog"
+﻿<Window x:Class="SecretVault.Wpf.Dialogs.ConfirmDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Icon="pack://application:,,,/Assets/App.ico"
