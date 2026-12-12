@@ -145,7 +145,7 @@ public partial class MainWindow : Window {
 		}
 
 		SetupCreateButton.IsEnabled = false;
-		SetupCreateButton.Content = "正在生成密钥对与封装私钥...";
+		SetupCreateButton.Content = "正在生成主密钥并加密封装...";
 
 		try {
 			string target_path = Settings.VaultFilePath;
@@ -154,7 +154,7 @@ public partial class MainWindow : Window {
 			SetupConfirmBox.Clear();
 			Settings.Save();
 			ShowHomePage();
-			ShowToast("加密库已创建（ECDH P-256 + Argon2id + AES-256-GCM）");
+			ShowToast("加密库已创建（Argon2id + HKDF-SHA256 + AES-256-GCM 后量子加密）");
 		}
 		catch (Exception ex) {
 			WpfMessageBox.Show(this, $"初始化失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -234,6 +234,7 @@ public partial class MainWindow : Window {
 
 	private void ShowHomePage() {
 		InvalidateActiveSession();
+		MigrationBanner.Visibility = VaultService.NeedsMigration ? Visibility.Visible : Visibility.Collapsed;
 		RefreshGroupList();
 		SwitchPage(HomePage);
 	}
@@ -416,6 +417,11 @@ public partial class MainWindow : Window {
 			CooldownTimer.Stop();
 			AuthPasswordBox.Clear();
 			EnterDetailPage(target_group_id, unlock_result);
+
+			if (unlock_result.MigratedFromV1) {
+				string backup_name = Path.GetFileName(unlock_result.MigrationBackupPath) ?? "vault.v1.bak.json";
+				ShowToast($"已备份原 v1 库（{backup_name}）并无损升级至 v2 后量子加密");
+			}
 		}
 		catch (InvalidMasterPasswordException) {
 			if ((request_id != AuthRequestSeq) || (AuthPage.Visibility != Visibility.Visible)) {
@@ -593,6 +599,7 @@ public partial class MainWindow : Window {
 		PendingAuthGroupId = null;
 		IsReadOnlyRecovery = false;
 
+		VaultService.LockSession();
 		AuthPasswordBox.Clear();
 		RecoveryBanner.Visibility = Visibility.Collapsed;
 	}
@@ -686,7 +693,7 @@ public partial class MainWindow : Window {
 				Payload = dialog.ResultPayload
 			}));
 			EmptyDetailHint.Visibility = Visibility.Collapsed;
-			ShowToast("已使用公钥加密保存新词条");
+			ShowToast("已使用 AES-256-GCM 加密保存新词条");
 		}
 		catch (Exception ex) {
 			WpfMessageBox.Show(this, $"保存失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -729,7 +736,7 @@ public partial class MainWindow : Window {
 					Payload = dialog.ResultPayload
 				});
 			}
-			ShowToast("已重新生成临时密钥并加密更新");
+			ShowToast("已重新生成随机 Salt/Nonce 并加密更新");
 		}
 		catch (Exception ex) {
 			WpfMessageBox.Show(this, $"更新失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -826,7 +833,12 @@ public partial class MainWindow : Window {
 		RefreshStartupStatusUi();
 		TrayCheckBox.IsChecked = Settings.MinimizeToTrayOnClose;
 		ScreenCaptureCheckBox.IsChecked = Settings.PreventScreenCapture;
-		VaultPathText.Text = $"当前加密库路径：{Settings.VaultFilePath}";
+		string version_desc = (VaultService.VaultVersion == VaultDocument.CURRENT_VERSION)
+			? "v2 后量子对称加密"
+			: (VaultService.VaultVersion == VaultDocument.VERSION_1)
+				? "v1 旧版格式（首次验证主口令时自动备份并升级至 v2）"
+				: $"v{VaultService.VaultVersion}";
+		VaultPathText.Text = $"当前加密库路径：{Settings.VaultFilePath}（{version_desc}）";
 
 		OldPassBox.Clear();
 		NewPassBox.Clear();
@@ -882,7 +894,7 @@ public partial class MainWindow : Window {
 		ShowToast(Settings.PreventScreenCapture ? "已开启详情页防截屏保护" : "已关闭详情页防截屏保护");
 	}
 
-	private void ImportLegacyJson_Click(object sender, RoutedEventArgs e) {
+	private async void ImportLegacyJson_Click(object sender, RoutedEventArgs e) {
 		var dialog = new Microsoft.Win32.OpenFileDialog {
 			Title = "选择旧版明文 JSON 文件进行加密导入",
 			Filter = "JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*"
@@ -890,14 +902,25 @@ public partial class MainWindow : Window {
 
 		if (dialog.ShowDialog(this) != true) return;
 
+		var pass_dialog = new PasswordPromptDialog("验证主口令以加密导入", "请输入大脑主口令，系统将使用 v2 后量子对称加密导入词条：") {
+			Owner = this
+		};
+		if (pass_dialog.ShowDialog() != true) return;
+
+		string passphrase = pass_dialog.ResultPassword;
+		string source_file = dialog.FileName;
+
 		try {
-			LegacyImportResult result = VaultService.ImportLegacyJson(dialog.FileName);
+			LegacyImportResult result = await Task.Run(() => VaultService.ImportLegacyJson(source_file, passphrase));
 			WpfMessageBox.Show(
 				this,
 				$"导入完成！\n\n新增一级词条：{result.GroupsAdded} 个\n合并已有词条：{result.GroupsMerged} 个\n已加密写入二级记录：{result.ItemsImported} 条\n\n提示：原明文 JSON 文件未被修改，确认无误后请手动安全删除原明文文件。",
 				"导入成功",
 				MessageBoxButton.OK,
 				MessageBoxImage.Information);
+		}
+		catch (InvalidMasterPasswordException) {
+			WpfMessageBox.Show(this, "主口令错误，导入已取消。", "验证失败", MessageBoxButton.OK, MessageBoxImage.Error);
 		}
 		catch (Exception ex) {
 			WpfMessageBox.Show(this, $"导入失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -931,12 +954,6 @@ public partial class MainWindow : Window {
 		Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
 	}
 
-	private void CopyPublicKey_Click(object sender, RoutedEventArgs e) {
-		string pem = VaultService.ExportPublicKeyPem();
-		System.Windows.Clipboard.SetText(pem);
-		ShowToast("已复制本地公钥 PEM");
-	}
-
 	private async void ChangePassword_Click(object sender, RoutedEventArgs e) {
 		string old_pass = OldPassBox.Password;
 		string new_pass = NewPassBox.Password;
@@ -953,14 +970,14 @@ public partial class MainWindow : Window {
 		}
 
 		ChangePassButton.IsEnabled = false;
-		ChangePassButton.Content = "重新封装私钥中...";
+		ChangePassButton.Content = "重新封装主密钥中...";
 
 		try {
 			await Task.Run(() => VaultService.ChangeMasterPassphrase(old_pass, new_pass));
 			OldPassBox.Clear();
 			NewPassBox.Clear();
 			ConfirmNewPassBox.Clear();
-			ShowToast("主口令已更新（私钥已重新封装）");
+			ShowToast("主口令已更新（主密钥已重新封装）");
 		}
 		catch (InvalidMasterPasswordException) {
 			WpfMessageBox.Show(this, "当前主口令错误。", "验证失败", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -1032,6 +1049,7 @@ public partial class MainWindow : Window {
 		}
 
 		SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch;
+		VaultService.Dispose();
 		ClipboardService.Dispose();
 
 		if (TrayIcon is not null) {

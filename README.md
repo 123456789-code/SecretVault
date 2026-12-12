@@ -1,33 +1,33 @@
 # SecretVault
 
-基于 `.NET 10`（WPF）构建的轻量级本地非对称加密密码与 Recovery Code 管理器。
+基于 `.NET 10`（WPF）构建的轻量级本地后量子对称加密密码与 Recovery Code 管理器。
 
-专为替代不安全的本地明文 JSON 备忘录而设计：**平时以明文目录轻快浏览，点开任意一级词条时使用仅记录在人脑中的主口令按需解密**，退出或超时即刻销毁内存明文。
+专为替代不安全的本地明文 JSON 备忘录而设计：**平时以明文目录轻快浏览，点开任意一级词条时使用仅记录在人脑中的主口令按需解密**，退出或超时即刻销毁内存明文与会话主密钥。
 
 ---
 
 ## 核心特性
 
-### 1. 现代混合非对称加密（ECDH + Argon2id + AES-256-GCM）
-* **真随机非对称密钥对**：初始化时由操作系统 CSPRNG 生成 `ECDH (NIST P-256)` 密钥对。
-* **主口令仅保护私钥封装**：使用抗 GPU/ASIC 暴力破解的 `Argon2id`（64 MB 内存 / 3 轮迭代）将大脑主口令派生为 KEK，通过 `AES-256-GCM` 封装私钥并与明文公钥一起存放在单文件 `vault.json` 头部。
-* **读写物理分离**：
-  * **新增 / 更新 / 导入词条**：仅使用本地明文公钥为每条记录生成全新临时密钥对（Ephemeral ECDH + `HKDF-SHA256` + `AES-256-GCM`），**全程无需输入主口令**，且二级词条标题与内容一并加密。
-  * **查看词条**：仅解密当前点开的那一个一级词条，并在解密完成后立即调用 `CryptographicOperations.ZeroMemory` 清零内存中的 KEK 与私钥。
-* **防篡改与防替换（AAD 绑定）**：每条密文通过 AES-GCM AAD 严格绑定 `Version + GroupId + ItemId`，篡改结构或跨组挪移密文均会被直接拒绝。
-* **原子落盘与备份**：每次写入采用 `.tmp` 刷盘 → 保留 `.bak` → 原子替换，防止异常断电损坏密码库。
+### 1. v2 纯对称后量子加密（Argon2id + HKDF-SHA256 + AES-256-GCM）
+* **后量子安全基线（满足 NSA CNSA 2.0）**：彻底移除 v1 中的 `ECDH P-256` 非对称算法，不暴露任何明文公钥或临时公钥；全链路仅采用 256-bit 对称原语与 SHA-256。
+* **两层信封密钥架构**：
+  * **外层（KEK → VMK）**：使用抗 GPU/ASIC 暴力破解的 `Argon2id`（默认 64 MiB 内存 / 3 轮迭代 / 16 字节随机盐）将大脑主口令派生为 256-bit `KEK`，通过 `AES-256-GCM`（AAD = `SecretVault:VaultMasterKey:v2`）封装 32 字节真随机库级主密钥 `VMK`。更换主口令时仅重加密 `VMK`，无需重加密全部词条。
+  * **内层（VMK → DEK → 词条密文）**：每条词条每次写入均生成全新 16 字节随机 `salt` 与 12 字节随机 `nonce`，通过 `HKDF-SHA256(ikm=VMK, salt=itemSalt, info=AAD)` 派生独立 256-bit `DEK`，并用 `AES-256-GCM` 加密词条载荷（标题与内容一并加密）。
+* **防篡改与防替换（AAD 绑定）**：每条密文通过 AAD 严格绑定 `SecretVault:Item:v2:{group_id}:{item_id}`，篡改结构、跨组挪移密文或修改标签均会被直接拒绝。
+* **v1 → v2 无损自动迁移**：首次打开旧版 `v1` 加密库并验证主口令时，强制先在同目录落盘备份 `vault.v1.bak.<timestamp>.json`，在内存中解出全部词条并以 `v2` 协议重加密写入 `.tmp`，经完整自检解密验证 100% 一致后再原子替换正式库文件。
+* **内存即时擦除**：口令字节、`KEK`、`DEK`、明文缓冲用完即调用 `CryptographicOperations.ZeroMemory` 清零；退回主页面、超时、锁屏或退出程序时立刻擦除内存中的活跃 `VMK`。
 
-### 2. 零信任本地交互哲学
-* **两级层级结构**：主页面明文展示一级词条（如 `Google`、`Github`、`自建VPN服务器`），鉴权仅在进入一级词条时触发。
-* **绝对 5 分钟过期 + 即刻失效**：进入详情页启动绝对 5 分钟倒计时，超时自动清空内存并重新锁定；**主动返回主页面、关闭窗口、退入托盘或系统锁屏（`Win + L`）均会立刻销毁会话**。
+### 2. 最小还原冷备环境（`SecretVault.Recovery` + `recover.py` + `SPEC_v2.md`）
+* **`SecretVault.Recovery.exe`**：独立于 WPF 的 Windows 单文件自包含控制台解密器（无需预装 .NET Runtime），同时兼容只读还原 `v2`（主力）与 `v1`（历史兼容）；禁止通过命令行参数明文传入口令。
+* **`recover.py`**：约 110 行的纯 Python 3 跨平台兜底解密脚本（依赖 `argon2-cffi` + `cryptography`），可在 macOS / Linux / Windows 独立还原。
+* **`SPEC_v2.md`**：完整的加密协议与算法白皮书，确保长期冷备不依赖特定软件版本。
+
+### 3. 零信任本地交互与便携存储
+* **两级层级结构**：主页面明文展示一级词条，鉴权仅在进入一级词条时触发。
+* **绝对 5 分钟过期 + 即刻失效**：进入详情页启动绝对 5 分钟倒计时，超时自动清空内存并重新锁定；**主动返回主页面、关闭窗口、退入托盘或系统锁屏（`Win + L`）均会立刻销毁会话并擦除 `VMK`**。
 * **二级词条按住查看（Press-and-Hold）**：支持 **单值密码**、**多条恢复码列表**、**多字段键值对** 三种结构；默认全掩码，鼠标左键按住才显示明文，松手或窗口失焦瞬间恢复隐藏。
-* **安全剪贴板与防截屏**：复制敏感值时自动屏蔽 Windows `Win + V` 剪贴板历史与云剪贴板同步，20 秒后自动清空；详情页默认启用 Windows `SetWindowDisplayAffinity` 防截屏/录屏保护。
-* **防试探退避冷却**：连续输错主口令 3 次起触发递增短时冷却（3s → 8s → 15s → 上限 30s），不永久锁死。
-* **系统托盘与开机自启**：设置页支持一键开关「开机自启」与「关闭窗口时驻留托盘」。
-
-### 3. 绿色便携，绝不使用 AppData
-* 所有运行时数据（`vault.json`、`vault.json.bak`、`settings.json`）统一保存在程序同级 `data\` 目录中。
-* 安装版以管理员权限安装，并自动为 `{app}\data` 授予普通用户读写权限，升级覆盖安装时自动跳过 `data\*` 不覆盖已有加密库。
+* **安全剪贴板与防截屏**：复制敏感值时自动屏蔽 Windows `Win + V` 剪贴板历史与云同步，20 秒后自动清空；详情页默认启用 Windows `SetWindowDisplayAffinity` 防截屏/录屏保护。
+* **绿色便携，绝不使用 AppData**：所有运行时数据（`vault.json`、`vault.json.bak`、`settings.json`）统一保存在程序同级 `data\` 目录中。
 
 ---
 
@@ -35,67 +35,32 @@
 
 ```text
 SecretVault/
-├── SecretVault.Core/        # 核心密码学引擎、原子存储与旧明文 JSON 导入器 (.NET 10)
-├── SecretVault.Core.Tests/  # xUnit 单元测试（往返加密、防篡改 AAD、口令轮换、旧格式导入）
+├── SecretVault.Core/        # 核心 v2 后量子密码学引擎、v1→v2 迁移、原子存储与只读还原服务 (.NET 10)
+├── SecretVault.Core.Tests/  # xUnit 单元测试（v2 往返、AAD 防篡改、口令轮换、v1→v2 迁移与恢复）
+├── SecretVault.Recovery/    # 单文件自包含最小只读解密 CLI（兼容 v2 与 v1）
 ├── SecretVault.Wpf/         # 轻量 WPF 桌面端 (.NET 10 Windows)
+├── recovery/                # 跨平台 Python 兜底脚本 recover.py 与算法白皮书 SPEC_v2.md
 ├── installer/               # Inno Setup 6 中文管理员安装脚本
-├── scripts/                 # 自包含发布与安装包构建脚本
+├── scripts/                 # 自包含发布、安装包与最小还原冷备包构建脚本
 └── .github/workflows/       # GitHub Actions 自动测试、打包与 Release 工作流
 ```
 
 ---
 
-## 本地构建与测试
+## 本地构建、测试与打包
 
 需要安装 [.NET 10 SDK](https://dotnet.microsoft.com/)（Windows x64）：
 
 ```powershell
-# 构建解决方案
+# 构建全部项目
 dotnet build -c Release
 
-# 运行核心密码学与存储单元测试
+# 运行核心密码学与迁移单元测试
 dotnet test -c Release --no-build
 
-# 自包含发布（输出到 artifacts/）
+# 自包含发布桌面端（输出到 artifacts/）
 ./scripts/Publish-Release.ps1
+
+# 生成最小还原冷备包（输出到 artifacts/SecretVault-Recovery-Kit/）
+./scripts/Build-RecoveryKit.ps1
 ```
-
-如果本地安装了 [Inno Setup 6](https://jrsoftware.org/isinfo.php)，可直接编译中文安装程序：
-
-```powershell
-./scripts/Publish-Release.ps1 -InstallerCompiler "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-```
-
----
-
-## GitHub Actions 自动构建与发布
-
-仓库已配置 `.github/workflows/installer.yml`：
-
-* **日常推送（`master` / `main`）**：自动运行单元测试、构建 `SecretVault-{version}-Setup-x64.exe` 与 `SHA256SUMS.txt`，并上传为 Workflow Artifact。
-* **正式发布到 GitHub Release**（满足以下任一条件即可自动校验 SHA-256 并发布）：
-  1. 推送与 `SecretVault.Wpf.csproj` 中 `<Version>` 一致的标签（例如 `git tag v1.0.0 && git push origin v1.0.0`）；
-  2. 在 `master` / `main` 提交信息中包含 `[release]`；
-  3. 在 GitHub Actions 页面手动运行 `Windows installer` 并勾选发布选项。
-
----
-
-## 旧明文 JSON 一键迁移
-
-支持直接导入类似以下人类直觉结构的旧版明文 JSON（在「⚙ 设置 → 导入旧明文 JSON」中选择文件，全程仅使用公钥加密写入，原文件不会被修改）：
-
-```json
-{
-  "Github": {
-    "Recovery Code": ["code-1", "code-2"]
-  },
-  "BanG Dream": {
-    "台服引继": { "引继ID": "xxx", "密码": "xxx" }
-  },
-  "Teamspeak": {
-    "服务器root密码": "xxx"
-  }
-}
-```
-
-> 导入并核对无误后，请记得手动安全删除原有的明文 JSON 文件。
