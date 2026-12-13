@@ -24,91 +24,6 @@ public sealed class VaultServiceTests : IDisposable {
 		return Path.Combine(TempDir, $"{prefix}_{Guid.NewGuid():N}.json");
 	}
 
-	private static VaultDocument CreateSampleV1VaultFile(string path, string passphrase) {
-		KdfParameters kdf = VaultCrypto.CreateDefaultKdfParameters(memory_kb: 8192, iterations: 1, parallelism: 1);
-		(byte[] pub_spki, byte[] priv_pkcs8) = VaultCrypto.GenerateLegacyKeyPairV1();
-		byte[] kek = VaultCrypto.DeriveMasterKek(passphrase, kdf);
-		EncryptedBlob enc_priv = VaultCrypto.EncryptPrivateKeyV1(priv_pkcs8, kek);
-
-		string g1_id = Guid.NewGuid().ToString("D");
-		string g2_id = Guid.NewGuid().ToString("D");
-		string i1_id = Guid.NewGuid().ToString("D");
-		string i2_id = Guid.NewGuid().ToString("D");
-		string i3_id = Guid.NewGuid().ToString("D");
-		DateTimeOffset ts = new(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
-
-		var doc = new VaultDocument {
-			Version = VaultDocument.VERSION_1,
-			Kdf = kdf,
-			PublicKey = Convert.ToBase64String(pub_spki),
-			EncryptedPrivateKey = enc_priv,
-			Groups = [
-				new VaultGroup {
-					Id = g1_id,
-					Title = "Google",
-					UpdatedAt = ts,
-					Items = [
-						new EncryptedSecretItem {
-							Id = i1_id,
-							UpdatedAt = ts,
-							Crypto = VaultCrypto.EncryptItemPayloadV1(
-								new SecretPayload {
-									Label = "主密码",
-									Kind = SecretItemKind.Single,
-									Value = "  v1-Secret\tPass!  "
-								},
-								pub_spki,
-								g1_id,
-								i1_id)
-						},
-						new EncryptedSecretItem {
-							Id = i2_id,
-							UpdatedAt = ts,
-							Crypto = VaultCrypto.EncryptItemPayloadV1(
-								new SecretPayload {
-									Label = "2FA 恢复码",
-									Kind = SecretItemKind.CodeList,
-									Values = ["AAAA-1111", "BBBB-2222"]
-								},
-								pub_spki,
-								g1_id,
-								i2_id)
-						}
-					]
-				},
-				new VaultGroup {
-					Id = g2_id,
-					Title = "BanG Dream",
-					UpdatedAt = ts,
-					Items = [
-						new EncryptedSecretItem {
-							Id = i3_id,
-							UpdatedAt = ts,
-							Crypto = VaultCrypto.EncryptItemPayloadV1(
-								new SecretPayload {
-									Label = "台服引继",
-									Kind = SecretItemKind.KeyValue,
-									Fields = [
-										new SecretFieldPair { Key = "引继ID", Value = "tw_001" },
-										new SecretFieldPair { Key = "密码", Value = "tw_pw!" }
-									],
-									Note = "老版本迁移测试"
-								},
-								pub_spki,
-								g2_id,
-								i3_id)
-						}
-					]
-				}
-			]
-		};
-
-		CryptographicOperations.ZeroMemory(priv_pkcs8);
-		CryptographicOperations.ZeroMemory(kek);
-		VaultStorage.SaveAtomic(path, doc, fail_if_exists: true);
-		return doc;
-	}
-
 	[Fact]
 	public void V2SymmetricWrite_And_MasterPassphraseUnlock_RoundTripsAllItemKinds() {
 		string path = NewVaultPath();
@@ -116,7 +31,6 @@ public sealed class VaultServiceTests : IDisposable {
 		service.InitializeNewVault(path, "My-Brain-Only-Secret-2026!", memory_kb: 8192, iterations: 1);
 
 		Assert.Equal(VaultDocument.CURRENT_VERSION, service.VaultVersion);
-		Assert.False(service.NeedsMigration);
 
 		VaultGroup group = service.AddGroup("Google");
 		service.AddItem(group.Id, new SecretPayload {
@@ -186,6 +100,13 @@ public sealed class VaultServiceTests : IDisposable {
 		List<DecryptedSecretItem> after_lock = reloaded.UnlockGroup(group.Id, "My-Brain-Only-Secret-2026!");
 		Assert.Equal(4, after_lock.Count);
 		Assert.Equal("session-value-updated", after_lock[3].Payload.Value);
+
+		// 验证只读全量还原服务
+		RecoveredVaultExport exported = VaultRecoveryService.DecryptVaultFile(path, "My-Brain-Only-Secret-2026!");
+		Assert.Equal(2, exported.SourceVersion);
+		Assert.Single(exported.Groups);
+		Assert.Equal(4, exported.Groups[0].Items.Count);
+		Assert.Equal("session-value-updated", exported.Groups[0].Items[3].Value);
 	}
 
 	[Fact]
@@ -234,7 +155,7 @@ public sealed class VaultServiceTests : IDisposable {
 
 		VaultDocument before = VaultStorage.Load(path);
 		string original_item_cipher = before.Groups[0].Items[0].Crypto.Ciphertext;
-		string original_item_salt = before.Groups[0].Items[0].Crypto.Salt!;
+		string original_item_salt = before.Groups[0].Items[0].Crypto.Salt;
 
 		service.ChangeMasterPassphrase("OldPassphrase", "NewStrongerPassphrase");
 
@@ -242,7 +163,7 @@ public sealed class VaultServiceTests : IDisposable {
 		Assert.Equal(original_item_cipher, after.Groups[0].Items[0].Crypto.Ciphertext);
 		Assert.Equal(original_item_salt, after.Groups[0].Items[0].Crypto.Salt);
 		Assert.NotEqual(before.Kdf.Salt, after.Kdf.Salt);
-		Assert.NotEqual(before.EncryptedMasterKey!.Ciphertext, after.EncryptedMasterKey!.Ciphertext);
+		Assert.NotEqual(before.EncryptedMasterKey.Ciphertext, after.EncryptedMasterKey.Ciphertext);
 
 		Assert.Throws<InvalidMasterPasswordException>(() => service.UnlockGroup(group.Id, "OldPassphrase"));
 
@@ -328,7 +249,7 @@ public sealed class VaultServiceTests : IDisposable {
 	}
 
 	[Fact]
-	public void LoadVault_RejectsEmptyObjectLegacyJsonAndMissingKeys_AcceptsValidEmptyVault() {
+	public void LoadVault_RejectsV1EmptyObjectLegacyJsonAndMissingKeys_AcceptsValidEmptyVault() {
 		string valid_path = NewVaultPath();
 		using var service = new VaultService();
 		service.InitializeNewVault(valid_path, "ValidPass!", memory_kb: 8192, iterations: 1);
@@ -342,10 +263,14 @@ public sealed class VaultServiceTests : IDisposable {
 		string missing_keys_path = Path.Combine(TempDir, "missing_keys.json");
 		File.WriteAllText(missing_keys_path, """{ "version": 2, "groups": [] }""");
 
+		string unsupported_v1_path = Path.Combine(TempDir, "v1.json");
+		File.WriteAllText(unsupported_v1_path, """{ "version": 1, "kdf": {}, "groups": [] }""");
+
 		Assert.Throws<InvalidVaultFormatException>(() => service.LoadVault(empty_obj_path));
 		InvalidVaultFormatException legacy_ex = Assert.Throws<InvalidVaultFormatException>(() => service.LoadVault(legacy_path));
 		Assert.True(legacy_ex.LooksLikeLegacyPlaintextJson);
 		Assert.Throws<InvalidVaultFormatException>(() => service.LoadVault(missing_keys_path));
+		Assert.Throws<NotSupportedException>(() => service.LoadVault(unsupported_v1_path));
 
 		Assert.Equal(Path.GetFullPath(valid_path), service.VaultPath);
 		Assert.Equal("""{ "Google": { "Password": "abc" } }""", File.ReadAllText(legacy_path));
@@ -449,87 +374,6 @@ public sealed class VaultServiceTests : IDisposable {
 
 		Assert.Single(recovery.CorruptedItems);
 		Assert.Equal(broken_item.Id, recovery.CorruptedItems[0].ItemId);
-		Assert.Equal(disk_before, File.ReadAllText(path));
-	}
-
-	[Fact]
-	public void V1ToV2_AutoMigration_CreatesBackupReencryptsAndPreservesAllItems() {
-		string path = Path.Combine(TempDir, "vault.json");
-		const string PASS = "LegacyV1Passphrase!2026";
-		VaultDocument original_v1 = CreateSampleV1VaultFile(path, PASS);
-		string raw_v1_before = File.ReadAllText(path);
-
-		using var service = new VaultService();
-		service.LoadVault(path);
-		Assert.Equal(VaultDocument.VERSION_1, service.VaultVersion);
-		Assert.True(service.NeedsMigration);
-
-		// 错口令时拒绝迁移且不留备份、不改动原文件
-		Assert.Throws<InvalidMasterPasswordException>(() =>
-			service.UnlockGroupWithRecovery(original_v1.Groups[0].Id, "WrongPass!"));
-		Assert.Equal(raw_v1_before, File.ReadAllText(path));
-		Assert.Empty(Directory.GetFiles(TempDir, "vault.v1.bak.*.json"));
-
-		// 正确口令首次解锁触发自动备份 + 无损迁移 + 自检校验
-		GroupUnlockResult result = service.UnlockGroupWithRecovery(original_v1.Groups[0].Id, PASS);
-		Assert.True(result.MigratedFromV1);
-		Assert.False(string.IsNullOrWhiteSpace(result.MigrationBackupPath));
-		Assert.True(File.Exists(result.MigrationBackupPath));
-		Assert.Equal(raw_v1_before, File.ReadAllText(result.MigrationBackupPath!));
-		Assert.Equal(VaultDocument.CURRENT_VERSION, service.VaultVersion);
-		Assert.False(service.NeedsMigration);
-
-		// 检查升级后磁盘文件彻底移除所有 v1 非对称字段
-		string raw_v2_after = File.ReadAllText(path);
-		Assert.Contains("\"version\": 2", raw_v2_after);
-		Assert.Contains("\"encryptedMasterKey\"", raw_v2_after);
-		Assert.DoesNotContain("\"publicKey\"", raw_v2_after);
-		Assert.DoesNotContain("\"encryptedPrivateKey\"", raw_v2_after);
-		Assert.DoesNotContain("\"ephemeralPublicKey\"", raw_v2_after);
-
-		// 检查全部组和词条内容 100% 保留
-		Assert.Equal(2, result.Items.Count);
-		Assert.Equal("  v1-Secret\tPass!  ", result.Items[0].Payload.Value);
-		Assert.Equal(["AAAA-1111", "BBBB-2222"], result.Items[1].Payload.Values);
-
-		List<DecryptedSecretItem> group2_items = service.UnlockGroup(original_v1.Groups[1].Id, PASS);
-		Assert.Single(group2_items);
-		Assert.Equal("tw_001", group2_items[0].Payload.Fields![0].Value);
-		Assert.Equal("tw_pw!", group2_items[0].Payload.Fields![1].Value);
-		Assert.Equal("老版本迁移测试", group2_items[0].Payload.Note);
-
-		// 验证最小还原服务对 v2 新库和 v1 备份文件均可 100% 还原
-		RecoveredVaultExport recovered_v2 = VaultRecoveryService.DecryptVaultFile(path, PASS);
-		RecoveredVaultExport recovered_v1 = VaultRecoveryService.DecryptVaultFile(result.MigrationBackupPath!, PASS);
-		Assert.Equal(2, recovered_v2.SourceVersion);
-		Assert.Equal(1, recovered_v1.SourceVersion);
-		Assert.Equal(recovered_v1.Groups.Count, recovered_v2.Groups.Count);
-		Assert.Equal(recovered_v1.Groups[0].Items[0].Value, recovered_v2.Groups[0].Items[0].Value);
-		Assert.Equal(recovered_v1.Groups[1].Items[0].Note, recovered_v2.Groups[1].Items[0].Note);
-	}
-
-	[Fact]
-	public void V1Vault_WithCorruptedItem_RecoveryModeDoesNotMutateOriginalFile() {
-		string path = NewVaultPath("corrupted_v1");
-		const string PASS = "CorruptedV1Pass!";
-		VaultDocument original_v1 = CreateSampleV1VaultFile(path, PASS);
-
-		byte[] tag_bytes = Convert.FromBase64String(original_v1.Groups[0].Items[1].Crypto.Tag);
-		tag_bytes[0] ^= 0xAA;
-		original_v1.Groups[0].Items[1].Crypto.Tag = Convert.ToBase64String(tag_bytes);
-		VaultStorage.SaveAtomic(path, original_v1);
-		string disk_before = File.ReadAllText(path);
-
-		using var service = new VaultService();
-		service.LoadVault(path);
-		GroupUnlockResult recovery = service.UnlockGroupWithRecovery(original_v1.Groups[0].Id, PASS);
-
-		Assert.False(recovery.MigratedFromV1);
-		Assert.True(recovery.HasCorruptedItems);
-		Assert.Single(recovery.Items);
-		Assert.Equal("  v1-Secret\tPass!  ", recovery.Items[0].Payload.Value);
-		Assert.Single(recovery.CorruptedItems);
-		Assert.Equal(VaultDocument.VERSION_1, service.VaultVersion);
 		Assert.Equal(disk_before, File.ReadAllText(path));
 	}
 }

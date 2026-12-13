@@ -62,7 +62,7 @@ public sealed class RecoveredItemExport {
 }
 
 /// <summary>
-/// 只读全量还原服务：同时兼容 v2（主力）与 v1（历史兼容），绝不修改原库文件。
+/// 只读全量还原服务（纯 v2 格式），绝不修改原库文件。
 /// </summary>
 public static class VaultRecoveryService {
 	public static RecoveredVaultExport DecryptVaultFile(string vault_file_path, ReadOnlySpan<char> master_passphrase) {
@@ -75,52 +75,25 @@ public static class VaultRecoveryService {
 
 		byte[]? kek = null;
 		byte[]? vmk = null;
-		byte[]? priv_pkcs8 = null;
 
 		try {
 			kek = VaultCrypto.DeriveMasterKek(master_passphrase, doc.Kdf);
+			vmk = VaultCrypto.DecryptMasterKey(doc.EncryptedMasterKey, kek, doc.Version);
+
 			var exported_groups = new List<RecoveredGroupExport>(doc.Groups.Count);
-
-			if (doc.Version == VaultDocument.CURRENT_VERSION) {
-				vmk = VaultCrypto.DecryptMasterKey(doc.EncryptedMasterKey!, kek, doc.Version);
-
-				foreach (VaultGroup group in doc.Groups) {
-					var exported_items = new List<RecoveredItemExport>(group.Items.Count);
-					foreach (EncryptedSecretItem item in group.Items) {
-						SecretPayload payload = VaultCrypto.DecryptItemPayload(item.Crypto, vmk, group.Id, item.Id, doc.Version);
-						exported_items.Add(ToRecoveredItem(item, payload));
-					}
-
-					exported_groups.Add(new RecoveredGroupExport {
-						Id = group.Id,
-						Title = group.Title,
-						UpdatedAt = group.UpdatedAt,
-						Items = exported_items
-					});
+			foreach (VaultGroup group in doc.Groups) {
+				var exported_items = new List<RecoveredItemExport>(group.Items.Count);
+				foreach (EncryptedSecretItem item in group.Items) {
+					SecretPayload payload = VaultCrypto.DecryptItemPayload(item.Crypto, vmk, group.Id, item.Id, doc.Version);
+					exported_items.Add(ToRecoveredItem(item, payload));
 				}
-			}
-			else if (doc.Version == VaultDocument.VERSION_1) {
-				priv_pkcs8 = VaultCrypto.DecryptPrivateKeyV1(doc.EncryptedPrivateKey!, kek);
-				using var ecdh_private = ECDiffieHellman.Create();
-				ecdh_private.ImportPkcs8PrivateKey(priv_pkcs8, out _);
 
-				foreach (VaultGroup group in doc.Groups) {
-					var exported_items = new List<RecoveredItemExport>(group.Items.Count);
-					foreach (EncryptedSecretItem item in group.Items) {
-						SecretPayload payload = VaultCrypto.DecryptItemPayloadV1(item.Crypto, ecdh_private, group.Id, item.Id);
-						exported_items.Add(ToRecoveredItem(item, payload));
-					}
-
-					exported_groups.Add(new RecoveredGroupExport {
-						Id = group.Id,
-						Title = group.Title,
-						UpdatedAt = group.UpdatedAt,
-						Items = exported_items
-					});
-				}
-			}
-			else {
-				throw new NotSupportedException($"不支持的 Vault 版本: {doc.Version}");
+				exported_groups.Add(new RecoveredGroupExport {
+					Id = group.Id,
+					Title = group.Title,
+					UpdatedAt = group.UpdatedAt,
+					Items = exported_items
+				});
 			}
 
 			return new RecoveredVaultExport {
@@ -132,7 +105,6 @@ public static class VaultRecoveryService {
 		finally {
 			if (kek is not null) CryptographicOperations.ZeroMemory(kek);
 			if (vmk is not null) CryptographicOperations.ZeroMemory(vmk);
-			if (priv_pkcs8 is not null) CryptographicOperations.ZeroMemory(priv_pkcs8);
 		}
 	}
 

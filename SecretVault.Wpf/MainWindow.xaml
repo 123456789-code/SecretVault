@@ -66,7 +66,6 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
@@ -88,21 +87,13 @@
                         VerticalAlignment="Center" Click="OpenSettings_Click"/>
             </Grid>
 
-            <!-- v1 旧版加密库自动升级提示条 -->
-            <Border x:Name="MigrationBanner" Grid.Row="1" Visibility="Collapsed"
-                    Background="#451A03" BorderBrush="{StaticResource WarningBrush}" BorderThickness="1"
-                    CornerRadius="10" Padding="14,10" Margin="0,0,0,14">
-                <TextBlock Text="检测到 v1 旧版密码库：首次点开任意一级词条验证主口令时，系统会自动先落盘备份原 v1 文件，并无损升级至 v2 纯对称后量子加密格式。"
-                           Foreground="#FDE68A" FontSize="12" TextWrapping="Wrap"/>
-            </Border>
-
             <!-- 搜索框 -->
-            <TextBox x:Name="GroupSearchBox" Grid.Row="2" Style="{StaticResource ModernTextBox}"
+            <TextBox x:Name="GroupSearchBox" Grid.Row="1" Style="{StaticResource ModernTextBox}"
                      Margin="0,0,0,16" TextChanged="GroupSearchBox_TextChanged"
                      ToolTip="按一级词条名称筛选"/>
 
             <!-- 一级词条列表 -->
-            <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                     <ItemsControl x:Name="GroupsItemsControl">
                         <ItemsControl.ItemTemplate>
@@ -363,6 +354,8 @@
                             <WrapPanel>
                                 <Button Content="导入旧明文 JSON" Style="{StaticResource PrimaryButton}"
                                         Margin="0,0,10,8" Click="ImportLegacyJson_Click"/>
+                                <Button Content="导出完整自解义包" Style="{StaticResource PrimaryButton}"
+                                        Margin="0,0,10,8" Click="ExportRecoveryKit_Click"/>
                                 <Button Content="导出加密库备份" Style="{StaticResource SecondaryButton}"
                                         Margin="0,0,10,8" Click="ExportBackup_Click"/>
                                 <Button Content="打开数据目录" Style="{StaticResource SecondaryButton}"

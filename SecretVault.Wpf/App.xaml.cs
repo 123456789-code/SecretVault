@@ -10,7 +10,7 @@ public partial class App : System.Windows.Application {
 	protected override void OnStartup(StartupEventArgs e) {
 		if (e.Args.Any(arg => string.Equals(arg, "--version", StringComparison.OrdinalIgnoreCase))) {
 			string? ver = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3);
-			Console.WriteLine(ver ?? "1.0.2");
+			Console.WriteLine(ver ?? "2.1.0");
 			Shutdown(0);
 			return;
 		}

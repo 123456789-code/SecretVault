@@ -1,5 +1,4 @@
-﻿using System.Security.Cryptography;
-using System.Text.Encodings.Web;
+﻿using System.Text.Encodings.Web;
 using System.Text.Json;
 using SecretVault.Core.Crypto;
 using SecretVault.Core.Models;
@@ -53,33 +52,23 @@ public static class VaultStorage {
 			int version_value = 0;
 			bool has_version = root.TryGetProperty("version", out JsonElement version_prop) && (version_prop.ValueKind == JsonValueKind.Number) && version_prop.TryGetInt32(out version_value);
 			bool has_kdf = root.TryGetProperty("kdf", out JsonElement kdf_prop) && (kdf_prop.ValueKind == JsonValueKind.Object);
+			bool has_enc_master = root.TryGetProperty("encryptedMasterKey", out JsonElement master_prop) && (master_prop.ValueKind == JsonValueKind.Object);
 			bool has_groups = root.TryGetProperty("groups", out JsonElement groups_prop) && (groups_prop.ValueKind == JsonValueKind.Array);
 
-			bool has_enc_master = root.TryGetProperty("encryptedMasterKey", out JsonElement master_prop) && (master_prop.ValueKind == JsonValueKind.Object);
-			bool has_public_key = root.TryGetProperty("publicKey", out JsonElement pub_prop) && (pub_prop.ValueKind == JsonValueKind.String);
-			bool has_enc_priv = root.TryGetProperty("encryptedPrivateKey", out JsonElement priv_prop) && (priv_prop.ValueKind == JsonValueKind.Object);
-
 			if (!has_version || !has_kdf || !has_groups) {
-				bool looks_legacy = !has_version && !has_kdf && !has_enc_master && !has_public_key && !has_enc_priv && root.EnumerateObject().Any();
+				bool looks_legacy = !has_version && !has_kdf && !has_enc_master && root.EnumerateObject().Any();
 				string msg = looks_legacy
 					? "该文件不是 SecretVault 加密库格式（疑似旧版明文 JSON）。如需导入旧数据，请先进入系统后使用「设置 → 导入旧明文 JSON」。"
-					: "加密库文件缺少必要结构字段（version / kdf / groups）。";
+					: "加密库文件缺少必要结构字段（version / kdf / encryptedMasterKey / groups）。";
 				throw new InvalidVaultFormatException(msg, looks_legacy);
 			}
 
-			if (version_value == VaultDocument.CURRENT_VERSION) {
-				if (!has_enc_master) {
-					throw new InvalidVaultFormatException("v2 加密库文件缺少必要字段 encryptedMasterKey。");
-				}
-
-				if (root.TryGetProperty("publicKey", out _) || root.TryGetProperty("encryptedPrivateKey", out _)) {
-					throw new InvalidVaultFormatException("v2 加密库文件不允许包含已废弃的 v1 字段（publicKey / encryptedPrivateKey）。");
-				}
+			if (version_value != VaultDocument.CURRENT_VERSION) {
+				throw new NotSupportedException($"不支持的 Vault 版本: {version_value}（当前仅支持 v{VaultDocument.CURRENT_VERSION}）。");
 			}
-			else if (version_value == VaultDocument.VERSION_1) {
-				if (!has_public_key || !has_enc_priv) {
-					throw new InvalidVaultFormatException("v1 加密库文件缺少必要字段（publicKey / encryptedPrivateKey）。");
-				}
+
+			if (!has_enc_master) {
+				throw new InvalidVaultFormatException("加密库文件缺少必要字段 encryptedMasterKey。");
 			}
 		}
 
@@ -97,8 +86,8 @@ public static class VaultStorage {
 	}
 
 	public static void ValidateDocument(VaultDocument doc) {
-		if ((doc.Version != VaultDocument.CURRENT_VERSION) && (doc.Version != VaultDocument.VERSION_1)) {
-			throw new NotSupportedException($"不支持的 Vault 版本: {doc.Version}");
+		if (doc.Version != VaultDocument.CURRENT_VERSION) {
+			throw new NotSupportedException($"不支持的 Vault 版本: {doc.Version}（当前仅支持 v{VaultDocument.CURRENT_VERSION}）。");
 		}
 
 		if ((doc.Kdf is null)
@@ -114,40 +103,18 @@ public static class VaultStorage {
 			throw new InvalidVaultFormatException("加密库 Salt 长度无效。");
 		}
 
-		if (doc.Version == VaultDocument.CURRENT_VERSION) {
-			if (doc.EncryptedMasterKey is null) {
-				throw new InvalidVaultFormatException("v2 加密库缺少 encryptedMasterKey 封装。");
-			}
-
-			if ((doc.PublicKey is not null) || (doc.EncryptedPrivateKey is not null)) {
-				throw new InvalidVaultFormatException("v2 加密库不允许包含已废弃的 v1 非对称密钥字段。");
-			}
-
-			byte[] master_cipher = ValidateBlob(
-				doc.EncryptedMasterKey.Nonce,
-				doc.EncryptedMasterKey.Ciphertext,
-				doc.EncryptedMasterKey.Tag,
-				"encryptedMasterKey");
-
-			if (master_cipher.Length != MASTER_KEY_SIZE_BYTES) {
-				throw new InvalidVaultFormatException($"v2 加密库 encryptedMasterKey.ciphertext 长度必须为 {MASTER_KEY_SIZE_BYTES} 字节。");
-			}
+		if (doc.EncryptedMasterKey is null) {
+			throw new InvalidVaultFormatException("加密库缺少 encryptedMasterKey 封装。");
 		}
-		else {
-			byte[] pub_spki = DecodeBase64Required(doc.PublicKey, "publicKey");
-			try {
-				using var ecdh = ECDiffieHellman.Create();
-				ecdh.ImportSubjectPublicKeyInfo(pub_spki, out _);
-			}
-			catch (CryptographicException ex) {
-				throw new InvalidVaultFormatException("加密库公钥无效或已损坏。", false, ex);
-			}
 
-			if (doc.EncryptedPrivateKey is null) {
-				throw new InvalidVaultFormatException("v1 加密库缺少加密私钥封装。");
-			}
+		byte[] master_cipher = ValidateBlob(
+			doc.EncryptedMasterKey.Nonce,
+			doc.EncryptedMasterKey.Ciphertext,
+			doc.EncryptedMasterKey.Tag,
+			"encryptedMasterKey");
 
-			ValidateBlob(doc.EncryptedPrivateKey.Nonce, doc.EncryptedPrivateKey.Ciphertext, doc.EncryptedPrivateKey.Tag, "encryptedPrivateKey");
+		if (master_cipher.Length != MASTER_KEY_SIZE_BYTES) {
+			throw new InvalidVaultFormatException($"encryptedMasterKey.ciphertext 长度必须为 {MASTER_KEY_SIZE_BYTES} 字节。");
 		}
 
 		if (doc.Groups is null) {
@@ -178,18 +145,9 @@ public static class VaultStorage {
 					throw new InvalidVaultFormatException($"分组「{group.Title}」存在重复的记录 ID: {item.Id}");
 				}
 
-				if (doc.Version == VaultDocument.CURRENT_VERSION) {
-					if (item.Crypto.EphemeralPublicKey is not null) {
-						throw new InvalidVaultFormatException($"v2 分组「{group.Title}」的记录不允许包含 ephemeralPublicKey 字段。");
-					}
-
-					byte[] item_salt = DecodeBase64Required(item.Crypto.Salt, "item.crypto.salt");
-					if (item_salt.Length != SALT_SIZE_BYTES) {
-						throw new InvalidVaultFormatException($"v2 字段 item.crypto.salt 长度必须为 {SALT_SIZE_BYTES} 字节。");
-					}
-				}
-				else {
-					DecodeBase64Required(item.Crypto.EphemeralPublicKey, "item.crypto.ephemeralPublicKey");
+				byte[] item_salt = DecodeBase64Required(item.Crypto.Salt, "item.crypto.salt");
+				if (item_salt.Length != SALT_SIZE_BYTES) {
+					throw new InvalidVaultFormatException($"字段 item.crypto.salt 长度必须为 {SALT_SIZE_BYTES} 字节。");
 				}
 
 				ValidateBlob(item.Crypto.Nonce, item.Crypto.Ciphertext, item.Crypto.Tag, "item.crypto");
@@ -204,49 +162,10 @@ public static class VaultStorage {
 	}
 
 	/// <summary>
-	/// 在同目录为旧版本加密库落盘一份带时间戳的不可变备份文件（例如 vault.v1.bak.20261212-173500.json）。
-	/// </summary>
-	public static string CreateVersionedMigrationBackup(string file_path, int source_version) {
-		string full_path = Path.GetFullPath(file_path);
-		if (!File.Exists(full_path)) {
-			throw new FileNotFoundException("找不到待备份的加密库文件。", full_path);
-		}
-
-		string dir = Path.GetDirectoryName(full_path) ?? AppContext.BaseDirectory;
-		string file_name_no_ext = Path.GetFileNameWithoutExtension(full_path);
-		string ext = Path.GetExtension(full_path);
-		if (string.IsNullOrEmpty(ext)) {
-			ext = ".json";
-		}
-
-		string timestamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-		string backup_path = Path.Combine(dir, $"{file_name_no_ext}.v{source_version}.bak.{timestamp}{ext}");
-		int suffix = 1;
-		while (File.Exists(backup_path)) {
-			backup_path = Path.Combine(dir, $"{file_name_no_ext}.v{source_version}.bak.{timestamp}-{suffix}{ext}");
-			suffix++;
-		}
-
-		File.Copy(full_path, backup_path, overwrite: false);
-		return backup_path;
-	}
-
-	/// <summary>
 	/// 原子写入加密库文件。
 	/// 当 fail_if_exists 为 true 时，严格禁止覆盖已有文件且绝不触碰已有 .bak 备份（防止加载失败后新建库覆盖原库与唯一备份）。
 	/// </summary>
 	public static void SaveAtomic(string file_path, VaultDocument document, bool fail_if_exists = false) {
-		SaveAtomicWithVerification(file_path, document, verify_temp_file: null, fail_if_exists: fail_if_exists);
-	}
-
-	/// <summary>
-	/// 原子写入加密库文件，支持在替换正式文件前对 .tmp 文件执行自检回调。
-	/// </summary>
-	public static void SaveAtomicWithVerification(
-		string file_path,
-		VaultDocument document,
-		Action<string>? verify_temp_file,
-		bool fail_if_exists = false) {
 		string full_path = Path.GetFullPath(file_path);
 		string? dir = Path.GetDirectoryName(full_path);
 		if (!string.IsNullOrEmpty(dir)) {
@@ -266,8 +185,6 @@ public static class VaultStorage {
 				fs.Write(utf8_bytes, 0, utf8_bytes.Length);
 				fs.Flush(flushToDisk: true);
 			}
-
-			verify_temp_file?.Invoke(tmp_path);
 
 			if (fail_if_exists) {
 				File.Move(tmp_path, full_path, overwrite: false);

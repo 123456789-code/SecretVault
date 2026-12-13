@@ -3,7 +3,6 @@
 namespace SecretVault.Core.Models;
 
 public sealed class VaultDocument {
-	public const int VERSION_1 = 1;
 	public const int CURRENT_VERSION = 2;
 
 	/// <summary>
@@ -19,22 +18,7 @@ public sealed class VaultDocument {
 	/// v2 纯对称后量子协议字段：由 KEK 封装的 32 字节库级主密钥（VMK）。
 	/// </summary>
 	[JsonPropertyName("encryptedMasterKey")]
-	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-	public EncryptedBlob? EncryptedMasterKey { get; set; }
-
-	/// <summary>
-	/// v1 历史兼容字段（仅用于只读解密与迁移，v2 序列化时为 null 不输出）。
-	/// </summary>
-	[JsonPropertyName("publicKey")]
-	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-	public string? PublicKey { get; set; }
-
-	/// <summary>
-	/// v1 历史兼容字段（仅用于只读解密与迁移，v2 序列化时为 null 不输出）。
-	/// </summary>
-	[JsonPropertyName("encryptedPrivateKey")]
-	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-	public EncryptedBlob? EncryptedPrivateKey { get; set; }
+	public EncryptedBlob EncryptedMasterKey { get; set; } = new();
 
 	[JsonPropertyName("groups")]
 	public List<VaultGroup> Groups { get; set; } = [];
@@ -95,18 +79,10 @@ public sealed class EncryptedSecretItem {
 
 public sealed class ItemCryptoEnvelope {
 	/// <summary>
-	/// v2 字段：每条词条独立的 16 字节随机 HKDF Salt（Base64）。
+	/// 每条词条独立的 16 字节随机 HKDF Salt（Base64）。
 	/// </summary>
 	[JsonPropertyName("salt")]
-	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-	public string? Salt { get; set; }
-
-	/// <summary>
-	/// v1 历史兼容字段（仅用于只读解密与迁移，v2 序列化时为 null 不输出）。
-	/// </summary>
-	[JsonPropertyName("ephemeralPublicKey")]
-	[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-	public string? EphemeralPublicKey { get; set; }
+	public string Salt { get; set; } = string.Empty;
 
 	[JsonPropertyName("nonce")]
 	public string Nonce { get; set; } = string.Empty;

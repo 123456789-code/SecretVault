@@ -234,7 +234,6 @@ public partial class MainWindow : Window {
 
 	private void ShowHomePage() {
 		InvalidateActiveSession();
-		MigrationBanner.Visibility = VaultService.NeedsMigration ? Visibility.Visible : Visibility.Collapsed;
 		RefreshGroupList();
 		SwitchPage(HomePage);
 	}
@@ -417,11 +416,6 @@ public partial class MainWindow : Window {
 			CooldownTimer.Stop();
 			AuthPasswordBox.Clear();
 			EnterDetailPage(target_group_id, unlock_result);
-
-			if (unlock_result.MigratedFromV1) {
-				string backup_name = Path.GetFileName(unlock_result.MigrationBackupPath) ?? "vault.v1.bak.json";
-				ShowToast($"已备份原 v1 库（{backup_name}）并无损升级至 v2 后量子加密");
-			}
 		}
 		catch (InvalidMasterPasswordException) {
 			if ((request_id != AuthRequestSeq) || (AuthPage.Visibility != Visibility.Visible)) {
@@ -833,12 +827,7 @@ public partial class MainWindow : Window {
 		RefreshStartupStatusUi();
 		TrayCheckBox.IsChecked = Settings.MinimizeToTrayOnClose;
 		ScreenCaptureCheckBox.IsChecked = Settings.PreventScreenCapture;
-		string version_desc = (VaultService.VaultVersion == VaultDocument.CURRENT_VERSION)
-			? "v2 后量子对称加密"
-			: (VaultService.VaultVersion == VaultDocument.VERSION_1)
-				? "v1 旧版格式（首次验证主口令时自动备份并升级至 v2）"
-				: $"v{VaultService.VaultVersion}";
-		VaultPathText.Text = $"当前加密库路径：{Settings.VaultFilePath}（{version_desc}）";
+		VaultPathText.Text = $"当前加密库路径：{Settings.VaultFilePath}（v{VaultService.VaultVersion} 后量子对称加密）";
 
 		OldPassBox.Clear();
 		NewPassBox.Clear();
@@ -924,6 +913,30 @@ public partial class MainWindow : Window {
 		}
 		catch (Exception ex) {
 			WpfMessageBox.Show(this, $"导入失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+		}
+	}
+
+	private void ExportRecoveryKit_Click(object sender, RoutedEventArgs e) {
+		var dialog = new Microsoft.Win32.SaveFileDialog {
+			Title = "导出完整自解义冷备包（含原生最小解密器与当前密文库）",
+			FileName = $"SecretVault_RecoveryKit_{DateTime.Now:yyyyMMdd_HHmm}.zip",
+			Filter = "ZIP 压缩包 (*.zip)|*.zip"
+		};
+
+		if (dialog.ShowDialog(this) != true) return;
+
+		try {
+			RecoveryKitExportResult result = RecoveryKitExporter.ExportZip(VaultService, dialog.FileName);
+			double size_kb = result.ZipSizeBytes / 1024.0;
+			WpfMessageBox.Show(
+				this,
+				$"已成功导出完整自解义包（{size_kb:F1} KB）：\n{result.ZipFilePath}\n\n压缩包内包含：\n• immutable/SecretVault.Recovery.exe（零依赖原生 C++ 解密器）\n• immutable/recover.py（跨平台 Python 兜底脚本）\n• immutable/SPEC_v2.md（v2 加密算法白皮书）\n• immutable/SHA256SUMS.txt（校验清单）\n• live/vault.json（当前实时密文库快照）\n\n可直接异地冷备，无需安装主程序即可凭借主口令独立还原全部明文。",
+				"导出成功",
+				MessageBoxButton.OK,
+				MessageBoxImage.Information);
+		}
+		catch (Exception ex) {
+			WpfMessageBox.Show(this, $"导出完整自解义包失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
 		}
 	}
 

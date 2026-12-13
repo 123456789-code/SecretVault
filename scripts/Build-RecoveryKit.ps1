@@ -17,30 +17,9 @@ if (Test-Path -LiteralPath $immutableDir) {
 [void][IO.Directory]::CreateDirectory($immutableDir)
 [void][IO.Directory]::CreateDirectory($liveDir)
 
-$recoveryProject = Join-Path $projectRoot 'SecretVault.Recovery\SecretVault.Recovery.csproj'
-$publishTemp = Join-Path $OutputDir '_publish_tmp'
-if (Test-Path -LiteralPath $publishTemp) {
-    Remove-Item -LiteralPath $publishTemp -Recurse -Force
-}
-
-Write-Host '正在发布单文件自包含 SecretVault.Recovery.exe (win-x64)...'
-& dotnet publish $recoveryProject `
-    -c Release `
-    -r win-x64 `
-    --self-contained true `
-    -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:DebugType=None `
-    -p:DebugSymbols=false `
-    -o $publishTemp `
-    --disable-build-servers
-
-if ($LASTEXITCODE -ne 0) {
-    throw 'SecretVault.Recovery.exe 自包含单文件发布失败。'
-}
-
-Copy-Item -LiteralPath (Join-Path $publishTemp 'SecretVault.Recovery.exe') -Destination (Join-Path $immutableDir 'SecretVault.Recovery.exe') -Force
-Remove-Item -LiteralPath $publishTemp -Recurse -Force
+Write-Host '正在编译零依赖原生 C++20 SecretVault.Recovery.exe (win-x64 /MT)...'
+$recoveryExe = Join-Path $immutableDir 'SecretVault.Recovery.exe'
+& (Join-Path $PSScriptRoot 'Build-RecoveryCli.ps1') -OutputExePath $recoveryExe
 
 # 复制跨平台 Python 兜底脚本与算法白皮书
 Copy-Item -LiteralPath (Join-Path $projectRoot 'recovery\recover.py') -Destination (Join-Path $immutableDir 'recover.py') -Force
@@ -58,7 +37,7 @@ foreach ($folder in $srcFolders) {
     $srcPath = Join-Path $projectRoot $folder
     $dstPath = Join-Path $srcStage $folder
     Get-ChildItem -LiteralPath $srcPath -Recurse -File | Where-Object {
-        $_.FullName -notmatch '\\(bin|obj)\\'
+        $_.FullName -notmatch '\\(bin|obj|build)\\'
     } | ForEach-Object {
         $rel = $_.FullName.Substring($srcPath.Length).TrimStart('\')
         $target = Join-Path $dstPath $rel

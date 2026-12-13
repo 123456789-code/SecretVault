@@ -27,6 +27,10 @@ if ($LASTEXITCODE -ne 0) {
     throw '自包含发布失败。'
 }
 
+# 编译零依赖原生 C++ 最小解密器并随主程序打包至 recovery\ 目录（供“导出完整自解义包”功能使用）
+$recoveryExeInApp = Join-Path $payload 'recovery\SecretVault.Recovery.exe'
+& (Join-Path $PSScriptRoot 'Build-RecoveryCli.ps1') -OutputExePath $recoveryExeInApp
+
 # 自包含可执行文件启动烟测
 $exePath = Join-Path $payload 'SecretVault.exe'
 $check = Start-Process -FilePath $exePath -ArgumentList '--version' -WindowStyle Hidden -PassThru -Wait
